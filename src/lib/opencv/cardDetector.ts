@@ -247,17 +247,36 @@ interface Line {
 }
 
 /** Bilinear sample of a single-channel 8-bit Mat; null outside the image. */
-function sampleGray(gray: any, x: number, y: number): number | null {
-  if (x < 0 || y < 0 || x > gray.cols - 1 || y > gray.rows - 1) return null;
+/**
+ * A single-channel image's pixels and size, read from OpenCV once. Reading
+ * `mat.data`, `cols` or `rows` crosses into WebAssembly every time, which cost
+ * more than the sampling itself when done per sample.
+ */
+interface GrayPixels {
+  mat: any;
+  data: Uint8Array;
+  cols: number;
+  rows: number;
+}
+
+function grayPixels(mat: any): GrayPixels {
+  return { mat, data: mat.data as Uint8Array, cols: mat.cols, rows: mat.rows };
+}
+
+function sampleGray(gray: GrayPixels, x: number, y: number): number | null {
+  const { cols, rows } = gray;
+  if (x < 0 || y < 0 || x > cols - 1 || y > rows - 1) return null;
+  // Growing WebAssembly memory detaches old views; read the pixels again then.
+  if (gray.data.byteLength === 0) gray.data = gray.mat.data as Uint8Array;
+  const data = gray.data;
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  const x1 = Math.min(gray.cols - 1, x0 + 1);
-  const y1 = Math.min(gray.rows - 1, y0 + 1);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
   const fx = x - x0;
   const fy = y - y0;
-  const data = gray.data as Uint8Array;
-  const top = data[y0 * gray.cols + x0] * (1 - fx) + data[y0 * gray.cols + x1] * fx;
-  const bottom = data[y1 * gray.cols + x0] * (1 - fx) + data[y1 * gray.cols + x1] * fx;
+  const top = data[y0 * cols + x0] * (1 - fx) + data[y0 * cols + x1] * fx;
+  const bottom = data[y1 * cols + x0] * (1 - fx) + data[y1 * cols + x1] * fx;
   return top * (1 - fy) + bottom * fy;
 }
 
@@ -345,6 +364,7 @@ export function refineCardCorners(gray: any, corners: Point[], radiusPx?: number
 
     const sampleCount = Math.max(12, Math.round(length / 3));
     const edgePoints: Point[] = [];
+    const grayPx = grayPixels(gray);
     for (let sample = 0; sample <= sampleCount; sample++) {
       // Skip the rounded ID-1 corners (radius about 3.2 mm of 85.6 mm).
       const amount = 0.12 + (0.76 * sample) / sampleCount;
@@ -354,7 +374,7 @@ export function refineCardCorners(gray: any, corners: Point[], radiusPx?: number
       let complete = true;
       // Outside (+radius) to inside (-radius).
       for (let offset = searchRadius + step; offset >= -searchRadius - step; offset -= step) {
-        const value = sampleGray(gray, base.x + normal.x * offset, base.y + normal.y * offset);
+        const value = sampleGray(grayPx, base.x + normal.x * offset, base.y + normal.y * offset);
         if (value === null) {
           complete = false;
           break;
@@ -804,8 +824,10 @@ function searchCardLines(
     lines = new cv.Mat();
     cv.HoughLinesP(edges, lines, 1, Math.PI / 180, 24, guideSize * 0.18, 6);
     const groups: LineGroup[] = [];
-    for (let index = 0; index < lines.rows; index++) {
-      const values = lines.data32S.slice(index * 4, index * 4 + 4);
+    const lineData = lines.data32S as Int32Array;
+    const lineCount = lines.rows as number;
+    for (let index = 0; index < lineCount; index++) {
+      const values = lineData.slice(index * 4, index * 4 + 4);
       const line = normalizeLine(values[0], values[1], values[2], values[3]);
       if (!line) continue;
       const existing = groups.find(
@@ -960,13 +982,14 @@ function refineCornersOnColour(difference: any, corners: Point[], bodyLevel: num
     }
     const sampleCount = Math.max(12, Math.round(length / 3));
     const edgePoints: Point[] = [];
+    const differencePx = grayPixels(difference);
     for (let sample = 0; sample <= sampleCount; sample++) {
       const amount = 0.12 + (0.76 * sample) / sampleCount;
       const base = { x: start.x + (end.x - start.x) * amount, y: start.y + (end.y - start.y) * amount };
       const values: number[] = [];
       const offsets: number[] = [];
       for (let offset = reach; offset >= -reach; offset -= step) {
-        const value = sampleGray(difference, base.x + normal.x * offset, base.y + normal.y * offset);
+        const value = sampleGray(differencePx, base.x + normal.x * offset, base.y + normal.y * offset);
         if (value === null) break;
         values.push(value);
         offsets.push(offset);
@@ -1135,6 +1158,7 @@ function outwardEdgePeaks(
   const step = 0.5;
   const offsets: number[] = [];
   const strength: number[] = [];
+  const grayPx = grayPixels(gray);
   for (let offset = -1; offset <= reach; offset += step) {
     let sum = 0;
     let count = 0;
@@ -1142,8 +1166,8 @@ function outwardEdgePeaks(
       const amount = 0.15 + (0.7 * sample) / 24;
       const bx = start.x + (end.x - start.x) * amount + normal.x * offset;
       const by = start.y + (end.y - start.y) * amount + normal.y * offset;
-      const outer = sampleGray(gray, bx + normal.x * 0.75, by + normal.y * 0.75);
-      const inner = sampleGray(gray, bx - normal.x * 0.75, by - normal.y * 0.75);
+      const outer = sampleGray(grayPx, bx + normal.x * 0.75, by + normal.y * 0.75);
+      const inner = sampleGray(grayPx, bx - normal.x * 0.75, by - normal.y * 0.75);
       if (outer === null || inner === null) continue;
       sum += Math.abs(inner - outer);
       count++;
@@ -1232,12 +1256,13 @@ export function parallelEdgeAlternatives(src: any, corners: Point[]): Point[][] 
       // Gradient peaks across the edge at samples along its length.
       const samples = 31;
       const peaksPerSample: number[][] = [];
+      const grayPx = grayPixels(gray);
       for (let sample = 0; sample < samples; sample++) {
         const amount = -0.38 + (0.76 * sample) / (samples - 1);
         const base = { x: middle.x + along.x * length * amount, y: middle.y + along.y * length * amount };
         const values: number[] = [];
         for (let offset = -reach - 1.5; offset <= reach + 1.5; offset += step) {
-          values.push(sampleGray(gray, base.x + normal.x * offset, base.y + normal.y * offset) ?? NaN);
+          values.push(sampleGray(grayPx, base.x + normal.x * offset, base.y + normal.y * offset) ?? NaN);
         }
         const gradient = values.map((_, index) => (index < 2 || index >= values.length - 2
           ? 0
@@ -1382,12 +1407,13 @@ export function outwardEdgeAlternatives(src: any, corners: Point[]): Point[][] {
 function edgeStepStrength(gray: any, start: Point, end: Point, normal: Point, offset: number): number {
   let sum = 0;
   let count = 0;
+  const grayPx = grayPixels(gray);
   for (let sample = 0; sample <= 24; sample++) {
     const amount = 0.15 + (0.7 * sample) / 24;
     const bx = start.x + (end.x - start.x) * amount + normal.x * offset;
     const by = start.y + (end.y - start.y) * amount + normal.y * offset;
-    const outer = sampleGray(gray, bx + normal.x * 0.75, by + normal.y * 0.75);
-    const inner = sampleGray(gray, bx - normal.x * 0.75, by - normal.y * 0.75);
+    const outer = sampleGray(grayPx, bx + normal.x * 0.75, by + normal.y * 0.75);
+    const inner = sampleGray(grayPx, bx - normal.x * 0.75, by - normal.y * 0.75);
     if (outer === null || inner === null) continue;
     sum += Math.abs(inner - outer);
     count++;
@@ -1611,6 +1637,7 @@ export function outsideInCardCorners(src: any, corners: Point[]): Point[] | null
       if ((middle.x - center.x) * normal.x + (middle.y - center.y) * normal.y < 0) normal = { x: -normal.x, y: -normal.y };
       const sampleCount = Math.max(12, Math.round(length / 3));
       const points: Point[] = [];
+      const grayPx = grayPixels(gray);
       for (let sample = 0; sample <= sampleCount; sample++) {
         // Skip the rounded corners.
         const amount = 0.12 + (0.76 * sample) / sampleCount;
@@ -1618,7 +1645,7 @@ export function outsideInCardCorners(src: any, corners: Point[]): Point[] | null
         const offsets: number[] = [];
         const values: number[] = [];
         for (let offset = reachOut; offset >= -reachIn; offset -= step) {
-          const value = sampleGray(gray, base.x + normal.x * offset, base.y + normal.y * offset);
+          const value = sampleGray(grayPx, base.x + normal.x * offset, base.y + normal.y * offset);
           if (value === null) break;
           offsets.push(offset);
           values.push(value);
@@ -2100,6 +2127,7 @@ function searchStripeCard(blurred: any, frameArea: number, guideRect: FootROI): 
     const reach = expectedHeight * 1.15;
     const offsets: number[] = [];
     const strength: number[] = [];
+    const blurredPx = grayPixels(blurred);
     for (let offset = -reach; offset <= reach; offset += step) {
       let sum = 0;
       let count = 0;
@@ -2107,8 +2135,8 @@ function searchStripeCard(blurred: any, frameArea: number, guideRect: FootROI): 
         const amount = -0.8 + (1.6 * sample) / 30;
         const bx = center.x + along.x * halfLength * amount + normal.x * offset;
         const by = center.y + along.y * halfLength * amount + normal.y * offset;
-        const after = sampleGray(blurred, bx + normal.x * 0.75, by + normal.y * 0.75);
-        const before = sampleGray(blurred, bx - normal.x * 0.75, by - normal.y * 0.75);
+        const after = sampleGray(blurredPx, bx + normal.x * 0.75, by + normal.y * 0.75);
+        const before = sampleGray(blurredPx, bx - normal.x * 0.75, by - normal.y * 0.75);
         if (after === null || before === null) continue;
         sum += Math.abs(after - before);
         count++;

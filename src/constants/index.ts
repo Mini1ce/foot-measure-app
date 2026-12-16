@@ -26,11 +26,13 @@ export const CARD_FULL_SEARCH_EVERY = 4;
 /** How long a measurement that passed every gate stays saveable (ms). */
 export const CAPTURE_HOLD_MS = 4000;
 /** Saved on its own this long after a result passes every gate (ms); shorter than CAPTURE_HOLD_MS. */
-export const AUTO_SAVE_DELAY_MS = 1500;
+export const AUTO_SAVE_DELAY_MS = 800;
 export const CARD_TRACK_MIN_SAMPLE_INTERVAL_MS = 80;
 export const CARD_TRACK_MAX_GAP_MS = 8000;
 export const CARD_TRACK_MAX_MISSES = 4;
 export const CARD_TRACK_MAX_CENTER_SHIFT_RATIO = 0.035;
+/** How far the whole card may move in the picture between two checks (hand drift). */
+export const CARD_TRACK_MAX_MOVE_RATIO = 0.08;
 export const CARD_TRACK_MAX_SCALE_SHIFT = 0.08;
 export const CARD_TRACK_MAX_ANGLE_SHIFT_RAD = (8 * Math.PI) / 180;
 

@@ -291,12 +291,19 @@ function clipBeyondWall(
   const interiorSide = Math.sign(side(wall.imageInterior.x, wall.imageInterior.y));
   if (interiorSide === 0) return;
   const data = mask.data as Uint8Array;
-  for (let y = 0; y < mask.rows; y++) {
-    for (let x = 0; x < mask.cols; x++) {
+  const cols = mask.cols as number;
+  const rows = mask.rows as number;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const limit = -0.5 * Math.hypot(dx, dy);
+  // Same arithmetic as side(), with the OpenCV size and pixel reads hoisted
+  // out of the loop: they cross into WebAssembly on every access.
+  for (let y = 0; y < rows; y++) {
+    const rowTerm = dx * (y + roiY - a.y);
+    const offset = y * cols;
+    for (let x = 0; x < cols; x++) {
       // Pixel centres; a pixel straddling the line is kept.
-      if (side(x + roiX, y + roiY) * interiorSide < -0.5 * Math.hypot(b.x - a.x, b.y - a.y)) {
-        data[y * mask.cols + x] = 0;
-      }
+      if ((rowTerm - dy * (x + roiX - a.x)) * interiorSide < limit) data[offset + x] = 0;
     }
   }
 }
@@ -479,10 +486,14 @@ function measureFootContour(
   imagePxPerModelPx: number | null = null
 ): FootContourResult {
   const allPoints: Point[] = [];
-  for (let i = 0; i < contour.rows; i++) {
+  // Read the OpenCV buffer once: each `.data32S` / `.rows` access crosses
+  // into WebAssembly.
+  const contourData = contour.data32S as Int32Array;
+  const contourRows = contour.rows as number;
+  for (let i = 0; i < contourRows; i++) {
     allPoints.push({
-      x: contour.data32S[i * 2] + roiX,
-      y: contour.data32S[i * 2 + 1] + roiY,
+      x: contourData[i * 2] + roiX,
+      y: contourData[i * 2 + 1] + roiY,
     });
   }
   const heelGapMm =
