@@ -112,8 +112,9 @@ stability reduce these risks but do not eliminate them.
 The bundled model is
 `public/models/foot_segmenter_fp16_metadata.tflite`. Dataset provenance,
 training, evaluation, export, and known limitations are documented in
-[`ml/README.md`](ml/README.md) and [`ml/MODEL_CARD.md`](ml/MODEL_CARD.md).
-Raw datasets and training artifacts are excluded from Git.
+`ml/README.md` and `ml/MODEL_CARD.md`. The training code (`ml/`) is kept
+on the training machine, not in Git: the app does not use it, and only the
+exported `.tflite` model is deployed.
 
 The measurement changes in this project do not retrain or modify the bundled
 model. Real-device validation with dimensioned feet, multiple phones, lighting

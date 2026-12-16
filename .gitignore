@@ -14,6 +14,9 @@
 /coverage
 
 # Python / model training
+# Training code lives on the training machine; the app uses only the
+# exported model in public/models.
+/ml/
 __pycache__/
 *.py[cod]
 /ml/.venv/
