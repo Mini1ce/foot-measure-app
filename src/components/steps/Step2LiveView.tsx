@@ -31,6 +31,8 @@ interface Step2LiveViewProps {
   /** Dev testing: send the current raw frame to the computer for replay. */
   /** Resolves to null on success, else the error message. */
   onSendDebugFrame?: () => Promise<string | null>;
+  /** Public-site tester tool (?debug=1): the current frame as a file to share. */
+  onPrepareDebugFile?: () => Promise<File>;
   latestMeasurement: MeasurementResult | null;
   opencvReady: boolean;
   footSegmenterReady: boolean;
@@ -51,6 +53,7 @@ export function Step2LiveView({
   onCapture,
   onFlipCamera,
   onSendDebugFrame,
+  onPrepareDebugFile,
   latestMeasurement,
   opencvReady,
   footSegmenterReady,
@@ -61,6 +64,7 @@ export function Step2LiveView({
   const [debugState, setDebugState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
   const [debugCount, setDebugCount] = useState(0);
   const [debugError, setDebugError] = useState<string | null>(null);
+  const [debugFile, setDebugFile] = useState<File | null>(null);
   const canCapture = canCaptureMeasurement({
     cameraReady: cameraActive && readiness.cameraReady,
     cardStable: readiness.cardStable,
@@ -191,6 +195,65 @@ export function Step2LiveView({
               ? `ส่งไม่สำเร็จ (${debugError ?? 'unknown'}) แตะเพื่อลองใหม่`
               : `📤 ส่งภาพตอนนี้ให้ผู้พัฒนา (โหมดทดสอบ)${debugCount ? ` · ส่งแล้ว ${debugCount}` : ''}`}
         </button>
+      )}
+
+      {onPrepareDebugFile && (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={debugState === 'sending' || !cameraActive}
+            onClick={async () => {
+              setDebugState('sending');
+              try {
+                setDebugFile(await onPrepareDebugFile());
+                setDebugError(null);
+                setDebugState('idle');
+              } catch (error) {
+                setDebugError(error instanceof Error ? error.message : String(error));
+                setDebugState('failed');
+              }
+            }}
+            className="flex-1 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-200 disabled:opacity-50"
+          >
+            {debugState === 'sending'
+              ? 'กำลังเก็บภาพ…'
+              : debugState === 'failed'
+                ? `เก็บไม่สำเร็จ (${debugError ?? 'unknown'})`
+                : `📸 เก็บภาพนี้${debugCount ? ` · แชร์แล้ว ${debugCount}` : ''}`}
+          </button>
+          {debugFile && (
+            <button
+              type="button"
+              onClick={async () => {
+                // Share straight from the tap: Safari allows the share sheet
+                // only inside a user gesture, so the file is made beforehand.
+                const file = debugFile;
+                try {
+                  if (navigator.canShare?.({ files: [file] })) {
+                    await navigator.share({ files: [file], title: file.name });
+                  } else {
+                    const url = URL.createObjectURL(file);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = file.name;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 10000);
+                  }
+                  setDebugFile(null);
+                  setDebugCount((count) => count + 1);
+                } catch (error) {
+                  if (!(error instanceof DOMException && error.name === 'AbortError')) {
+                    setDebugError(error instanceof Error ? error.message : String(error));
+                    setDebugState('failed');
+                  }
+                }
+              }}
+              className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-sm font-bold text-white"
+            >
+              📤 แชร์ภาพ
+            </button>
+          )}
+        </div>
       )}
 
       {/* One clear message: what to do now, or that it is done */}
