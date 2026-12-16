@@ -10,7 +10,7 @@ import {
 } from '@/types';
 import { GuideOverlay } from './GuideOverlay';
 import { StatusBadge } from './StatusBadge';
-import { FlipHorizontal, ZapOff } from 'lucide-react';
+import { Flashlight, FlashlightOff, FlipHorizontal, ZapOff } from 'lucide-react';
 
 interface CameraViewProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -24,6 +24,9 @@ interface CameraViewProps {
   readiness: MeasurementReadiness;
   onProcessFrame: (video: HTMLVideoElement, canvas: HTMLCanvasElement) => void;
   onFlipCamera?: () => void;
+  /** Phone flashlight toggle; omitted when the camera has no torch. */
+  onToggleTorch?: () => void;
+  torchOn?: boolean;
   /** Right-foot layout: guides mirrored left↔right. */
   mirrored?: boolean;
 }
@@ -40,6 +43,8 @@ export function CameraView({
   readiness,
   onProcessFrame,
   onFlipCamera,
+  onToggleTorch,
+  torchOn = false,
   mirrored = false,
 }: CameraViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -130,15 +135,31 @@ export function CameraView({
           trackingStatus={trackingStatus}
           readiness={readiness}
         />
-        {onFlipCamera && (
-          <button
-            onClick={onFlipCamera}
-            className="pointer-events-auto w-8 h-8 rounded-full bg-black/40 backdrop-blur-sm border border-white/10 flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-all"
-            aria-label="Flip camera"
-          >
-            <FlipHorizontal className="w-4 h-4" />
-          </button>
-        )}
+        <div className="flex flex-col gap-2">
+          {onFlipCamera && (
+            <button
+              onClick={onFlipCamera}
+              className="pointer-events-auto w-8 h-8 rounded-full bg-black/40 backdrop-blur-sm border border-white/10 flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-all"
+              aria-label="Flip camera"
+            >
+              <FlipHorizontal className="w-4 h-4" />
+            </button>
+          )}
+          {onToggleTorch && (
+            <button
+              onClick={onToggleTorch}
+              className={`pointer-events-auto w-11 h-11 rounded-full backdrop-blur-sm border flex items-center justify-center transition-all ${
+                torchOn
+                  ? 'bg-amber-400 border-amber-300 text-gray-900'
+                  : 'bg-black/40 border-white/10 text-white/80 hover:text-white hover:bg-white/10'
+              }`}
+              aria-label={torchOn ? 'ปิดไฟแฟลช' : 'เปิดไฟแฟลช'}
+              aria-pressed={torchOn}
+            >
+              {torchOn ? <Flashlight className="w-5 h-5" /> : <FlashlightOff className="w-5 h-5" />}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Camera inactive overlay */}
