@@ -4,10 +4,32 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { ImageSegmenter } from '@mediapipe/tasks-vision';
 import type { FootSegmentationMask } from '@/types';
 import {
+  FOOT_SEGMENTER_IMAGE_SIZE,
   FOOT_SEGMENTER_MODEL_PATH,
   FOOT_SEGMENTER_WASM_PATH,
 } from '@/constants';
 import { copyFootMaskAndClose } from '@/lib/mediapipe/segmenterResult';
+
+/**
+ * Run the model once on a blank picture. Its first run prepares the GPU
+ * (shader compilation and buffers) and blocked the page for 3-5 s on a laptop,
+ * and much longer on a phone; done here it happens while the instructions are
+ * on screen, not when the camera has just opened. Throws if the model cannot
+ * run, so a broken GPU path falls back to the CPU before the scan starts.
+ */
+async function warmUpSegmenter(segmenter: ImageSegmenter): Promise<void> {
+  // Let the page paint first: this call holds the main thread.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const canvas = document.createElement('canvas');
+  canvas.width = FOOT_SEGMENTER_IMAGE_SIZE;
+  canvas.height = FOOT_SEGMENTER_IMAGE_SIZE;
+  const context = canvas.getContext('2d');
+  if (context) {
+    context.fillStyle = '#808080';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  copyFootMaskAndClose(segmenter.segmentForVideo(canvas, performance.now()));
+}
 
 export function useMediaPipe() {
   const [footSegmenterReady, setFootSegmenterReady] = useState(false);
@@ -36,6 +58,12 @@ export function useMediaPipe() {
 
         try {
           const segmenter = await createFootSegmenter('GPU');
+          try {
+            await warmUpSegmenter(segmenter);
+          } catch (warmUpError) {
+            segmenter.close();
+            throw warmUpError;
+          }
           if (mounted) {
             footSegmenterRef.current = segmenter;
             setFootSegmenterReady(true);
@@ -45,6 +73,12 @@ export function useMediaPipe() {
         } catch {
           try {
             const segmenter = await createFootSegmenter('CPU');
+            try {
+              await warmUpSegmenter(segmenter);
+            } catch (warmUpError) {
+              segmenter.close();
+              throw warmUpError;
+            }
             if (mounted) {
               footSegmenterRef.current = segmenter;
               setFootSegmenterReady(true);

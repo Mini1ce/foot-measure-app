@@ -64,6 +64,12 @@ let wideSearchSkips = 0;
 /** detectCard's longEdgeAcross for the call in progress (detection is synchronous). */
 let longEdgeAcross = false;
 
+/** Forget the live search throttling, so a warm-up run leaves no trace. */
+export function resetCardSearchThrottle(): void {
+  colourSearchSkips = 0;
+  wideSearchSkips = 0;
+}
+
 /** An outline whose long edges run more down the image than across it. */
 function isUpright(corners: Point[]): boolean {
   const { width, height } = edgeLengths(orderCorners(corners));

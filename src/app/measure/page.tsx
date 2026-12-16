@@ -15,6 +15,7 @@ import { useCamera } from '@/hooks/useCamera';
 import { useOpenCV } from '@/hooks/useOpenCV';
 import { useMediaPipe } from '@/hooks/useMediaPipe';
 import { useMeasurement } from '@/hooks/useMeasurement';
+import { warmUpPipeline } from '@/lib/pipeline/warmUp';
 import { StepIndicator } from '@/components/ui/StepIndicator';
 import { Step1Instructions } from '@/components/steps/Step1Instructions';
 import { Step2LiveView } from '@/components/steps/Step2LiveView';
@@ -96,6 +97,28 @@ export default function MeasurePage() {
     segmentFoot,
   } = useMediaPipe();
   const { processFrame, resetTracking } = useMeasurement();
+
+  // Run the frame analysis once on a drawn scene while the instructions are
+  // on screen: its first run is slow (every OpenCV routine runs for the first
+  // time) and used to freeze the camera view right after the scan started.
+  const stepRef = useRef(step);
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+  const warmedUpRef = useRef(false);
+  useEffect(() => {
+    if (!opencvReady || warmedUpRef.current) return;
+    const timer = setTimeout(() => {
+      warmedUpRef.current = true;
+      if (stepRef.current !== 1) return;
+      try {
+        warmUpPipeline();
+      } catch {
+        // Only a speed-up: the first real frame does the same work.
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [opencvReady]);
 
   // Handle frame processing callback
   const handleProcessFrame = useCallback(
