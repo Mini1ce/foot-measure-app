@@ -62,17 +62,20 @@ export const CARD_GUIDE_LAYOUT = {
   width: 155 / 640,
 } as const;
 
-// Temporal foot tracking: five consistent observations, at least 80 ms apart.
-export const FOOT_TRACK_TARGET_SAMPLES = 5;
+// Temporal foot tracking: seven consistent observations, at least 80 ms apart.
+// Phone frames scatter about 3 mm (1 sigma) around their median; the median of
+// seven is about 15% closer to it than the median of five, for about two more
+// frames (0.6 s) of holding still.
+export const FOOT_TRACK_TARGET_SAMPLES = 7;
 export const FOOT_TRACK_MIN_SAMPLE_INTERVAL_MS = 80;
-export const FOOT_TRACK_MIN_DURATION_MS = 320;
+export const FOOT_TRACK_MIN_DURATION_MS = 480;
 export const FOOT_TRACK_MAX_GAP_MS = 8000;
 export const FOOT_TRACK_MAX_MISSES = 6;
 export const FOOT_TRACK_RESET_AFTER_OUTLIERS = 2;
 // Lock a result only when the frames agree in millimetres, not just in
 // percent: a 4.5% spread is 11 mm on an adult foot, two full shoe sizes.
 // Trimmed range = spread of the window after dropping one extreme per side.
-export const FOOT_TRACK_MAX_LENGTH_RANGE_MM = 6;
+export const FOOT_TRACK_MAX_LENGTH_RANGE_MM = 5;
 export const FOOT_TRACK_MAX_WIDTH_RANGE_MM = 9;
 
 // Measurement uncertainty (1 sigma) used to flag "between two sizes".
