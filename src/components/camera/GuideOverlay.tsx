@@ -10,8 +10,13 @@ function percentage(value: number): string {
   return `${value * 100}%`;
 }
 
-/** Display-space placement guides aligned with the object-cover ROI mapping. */
-export function GuideOverlay() {
+/**
+ * Display-space placement guides aligned with the object-cover ROI mapping.
+ * `mirrored`: right-foot layout, foot guide on the right and card on the left.
+ */
+export function GuideOverlay({ mirrored = false }: { mirrored?: boolean }) {
+  const footX = mirrored ? 1 - FOOT_GUIDE_RECT.x - FOOT_GUIDE_RECT.width : FOOT_GUIDE_RECT.x;
+  const cardX = mirrored ? 1 - CARD_GUIDE_LAYOUT.x - CARD_GUIDE_LAYOUT.width : CARD_GUIDE_LAYOUT.x;
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
       <div
@@ -26,7 +31,7 @@ export function GuideOverlay() {
       <div
         className="absolute rounded-3xl border-2 border-dashed border-indigo-400/60 bg-indigo-500/5 shadow-[0_0_24px_rgba(99,102,241,0.22)]"
         style={{
-          left: percentage(FOOT_GUIDE_RECT.x),
+          left: percentage(footX),
           top: percentage(FOOT_GUIDE_RECT.y),
           width: percentage(FOOT_GUIDE_RECT.width),
           height: percentage(FOOT_GUIDE_RECT.height),
@@ -43,7 +48,7 @@ export function GuideOverlay() {
       <div
         className="absolute"
         style={{
-          left: percentage(CARD_GUIDE_LAYOUT.x),
+          left: percentage(cardX),
           bottom: percentage(CARD_GUIDE_LAYOUT.bottom),
           width: percentage(CARD_GUIDE_LAYOUT.width),
           aspectRatio: '1',
@@ -53,17 +58,28 @@ export function GuideOverlay() {
           className="absolute bottom-0 left-0 w-full rounded-xl border-2 border-dashed border-emerald-400/70 bg-emerald-500/8 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
           style={{ aspectRatio: String(CARD_ASPECT_RATIO) }}
         />
+        {/* Label above the box, never over the card it asks for. The card
+            lies flat with its long edge on the wall line, like the heel. */}
         <div
-          className="absolute bottom-0 right-0 h-full rounded-xl border-2 border-dashed border-emerald-300/45"
-          style={{ aspectRatio: String(1 / CARD_ASPECT_RATIO) }}
-        />
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-emerald-500/90 px-2 py-0.5 text-[9px] font-bold text-white">
-          บัตร ID-1 ↻
+          className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-emerald-500/90 px-2 py-0.5 text-[9px] font-bold text-white"
+          style={{ bottom: `calc(${100 / CARD_ASPECT_RATIO}% + 4px)` }}
+        >
+          บัตร: ขอบยาวแนบผนังไม่มีช่อง
         </div>
       </div>
 
-      <div className="absolute inset-x-0 bottom-1 text-center text-[10px] text-white/50">
-        ↑ ถือกล้องขนานกับพื้นและมองลงตรงๆ ↑
+      {/* The wall line: both guides end here, and so do the heel and the card. */}
+      <div
+        className="absolute inset-x-0 border-t-2 border-sky-300/80"
+        style={{ top: percentage(FOOT_GUIDE_RECT.y + FOOT_GUIDE_RECT.height) }}
+      >
+        <div className={`absolute ${mirrored ? 'right-2' : 'left-2'} top-0.5 whitespace-nowrap rounded bg-sky-500/85 px-1.5 py-0.5 text-[9px] font-bold text-white`}>
+          ผนัง: ส้นเท้าและบัตรชิดเส้นนี้
+        </div>
+      </div>
+
+      <div className="absolute inset-x-0 top-7 text-center text-[10px] text-white/60">
+        ถือกล้องขนานกับพื้น มองลงตรงๆ และถือนิ่ง
       </div>
     </div>
   );

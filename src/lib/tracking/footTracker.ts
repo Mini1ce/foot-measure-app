@@ -4,6 +4,8 @@ import {
   FOOT_TRACK_MIN_DURATION_MS,
   FOOT_TRACK_MIN_SAMPLE_INTERVAL_MS,
   FOOT_TRACK_RESET_AFTER_OUTLIERS,
+  FOOT_TRACK_MAX_LENGTH_RANGE_MM,
+  FOOT_TRACK_MAX_WIDTH_RANGE_MM,
   FOOT_TRACK_TARGET_SAMPLES,
   FOOT_MAX_CARD_DISTANCE_MM,
 } from '@/constants';
@@ -20,6 +22,7 @@ import {
   distanceOnPlaneMm,
   transformPoint,
 } from '@/lib/calculations/homography';
+import { combineLengthUncertainty } from '@/lib/calculations/dimensions';
 
 export interface StabilizedFootMeasurement {
   lengthMm: number;
@@ -29,6 +32,10 @@ export interface StabilizedFootMeasurement {
   quality: QualityStatus;
   calibrationMode: CalibrationMode;
   homographyValid: boolean;
+  /** 1-sigma uncertainty of lengthMm (frame spread + systematic budget). */
+  lengthUncertaintyMm: number;
+  /** Trimmed frame-to-frame length range in the locked window, mm. */
+  lengthRangeMm: number;
 }
 
 export interface FootTrackingReference {
@@ -79,6 +86,8 @@ interface TrackSummary {
   medianLengthMm: number;
   medianWidthMm: number;
   medianPpm: number;
+  lengthRangeMm: number;
+  lengthUncertaintyMm: number;
   representative: FootTrackSample | null;
   confidence: number;
   quality: QualityStatus;
@@ -133,11 +142,22 @@ function median(values: number[]): number {
 }
 
 /** Range after dropping one extreme from each end of a seven-sample window. */
-function trimmedRelativeRange(values: number[], center: number): number {
-  if (values.length < 2 || center <= 0) return 0;
+function trimmedRange(values: number[]): number {
+  if (values.length < 2) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const trim = sorted.length >= 5 ? 1 : 0;
-  return (sorted[sorted.length - 1 - trim] - sorted[trim]) / center;
+  return sorted[sorted.length - 1 - trim] - sorted[trim];
+}
+
+function trimmedRelativeRange(values: number[], center: number): number {
+  if (center <= 0) return 0;
+  return trimmedRange(values) / center;
+}
+
+/** Robust standard deviation (1.4826 x median absolute deviation). */
+function robustSigma(values: number[], center: number): number {
+  if (values.length < 2) return 0;
+  return 1.4826 * median(values.map((value) => Math.abs(value - center)));
 }
 
 function contourCenter(result: FootContourResult): Point | null {
@@ -290,8 +310,8 @@ function createSample(
     lengthMm > 400 ||
     widthMm < 35 ||
     widthMm > 190 ||
-    widthRatio < 0.16 ||
-    widthRatio > 0.58
+    widthRatio < 0.3 ||
+    widthRatio > 0.56
   ) {
     return null;
   }
@@ -378,6 +398,8 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
       medianLengthMm: 0,
       medianWidthMm: 0,
       medianPpm: 0,
+      lengthRangeMm: 0,
+      lengthUncertaintyMm: 0,
       representative: null,
       confidence: 0,
       quality: 'low',
@@ -391,13 +413,15 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
   const medianCenterX = median(samples.map((sample) => sample.relativeCenterMm.x));
   const medianCenterY = median(samples.map((sample) => sample.relativeCenterMm.y));
   const referenceOrientation = meanOrientation(samples.map((sample) => sample.orientationRad));
-  const lengthSpread = trimmedRelativeRange(
-    samples.map((sample) => sample.lengthMm),
-    medianLengthMm
-  );
-  const widthSpread = trimmedRelativeRange(
-    samples.map((sample) => sample.widthMm),
-    medianWidthMm
+  const lengths = samples.map((sample) => sample.lengthMm);
+  const widths = samples.map((sample) => sample.widthMm);
+  const lengthSpread = trimmedRelativeRange(lengths, medianLengthMm);
+  const widthSpread = trimmedRelativeRange(widths, medianWidthMm);
+  const lengthRangeMm = trimmedRange(lengths);
+  const widthRangeMm = trimmedRange(widths);
+  const lengthUncertaintyMm = combineLengthUncertainty(
+    robustSigma(lengths, medianLengthMm),
+    samples.length
   );
   const centerDistances = samples
     .map((sample) =>
@@ -438,6 +462,8 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
     duration >= FOOT_TRACK_MIN_DURATION_MS &&
     lengthSpread <= 0.045 &&
     widthSpread <= 0.12 &&
+    lengthRangeMm <= FOOT_TRACK_MAX_LENGTH_RANGE_MM &&
+    widthRangeMm <= FOOT_TRACK_MAX_WIDTH_RANGE_MM &&
     centerSpread <= 12 &&
     orientationSpread <= (10 * Math.PI) / 180 &&
     ppmSpread <= 0.08 &&
@@ -489,6 +515,8 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
     medianLengthMm,
     medianWidthMm,
     medianPpm,
+    lengthRangeMm,
+    lengthUncertaintyMm,
     representative,
     confidence,
     quality,
@@ -609,6 +637,8 @@ export class FootTracker {
         quality: summary.quality,
         calibrationMode: summary.calibrationMode,
         homographyValid: summary.calibrationMode === 'homography',
+        lengthUncertaintyMm: summary.lengthUncertaintyMm,
+        lengthRangeMm: summary.lengthRangeMm,
       },
       sampleAccepted,
     };

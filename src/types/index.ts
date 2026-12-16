@@ -55,6 +55,23 @@ export interface FootContourResult {
   widestPoints: [Point, Point] | null;
   geometryConfidence: number;
   shapeSignature: number[];
+  /**
+   * Contour points that determine length and width. When present, only these
+   * must stay inside the search ROI (the heel end may meet the wall line).
+   */
+  measuredRegionPoints?: Point[];
+  /**
+   * Heel-against-wall measurements only: how far (mm, on the floor) the
+   * visible outline stops short of the wall line.
+   */
+  heelGapMm?: number;
+  /** Sub-pixel toe edge correction applied on top of the model mask. */
+  toeRefinement?: {
+    shiftPx: number;
+    acceptedProfiles: number;
+    totalProfiles: number;
+    applied: boolean;
+  };
 }
 
 export type FootTrackingPhase = 'searching' | 'tracking' | 'stabilizing' | 'stable';
@@ -82,6 +99,11 @@ export interface CardTrackingStatus {
 export interface MeasurementResult {
   footLengthCm: number;
   footWidthCm: number;
+  /** Unrounded millimetres (footLengthCm/footWidthCm are rounded for display). */
+  footLengthMm?: number;
+  footWidthMm?: number;
+  /** 1-sigma length uncertainty (frame spread + systematic budget), mm. */
+  lengthUncertaintyMm?: number;
   ppm: number;
   timestamp: number;
   confidence: number;
@@ -120,6 +142,8 @@ export type GuidanceCode =
   | 'card-unstable'
   | 'foot-not-found'
   | 'foot-outside-guide'
+  | 'heel-hidden'
+  | 'no-wall'
   | 'hold-still'
   | 'ppm-fallback';
 
@@ -135,6 +159,8 @@ export interface MeasurementReadiness {
   confidence: number;
   guidance: GuidanceCode[];
   processingTimeMs: number;
+  /** Per-stage milliseconds of the last processed frame (diagnostics). */
+  stageTimesMs?: Record<string, number>;
 }
 
 export interface ShoeSizeRecommendation {
@@ -142,14 +168,23 @@ export interface ShoeSizeRecommendation {
   usMen: string;
   usWomen: string;
   uk: string;
-  fit: 'exact' | 'half-size-up' | 'half-size-down';
+  /**
+   * 'exact': the whole uncertainty range maps to this size.
+   * 'between-sizes': the range crosses a size boundary; `alternative` is the
+   * other size the foot may need.
+   */
+  fit: 'exact' | 'between-sizes';
+  /** Foot length this size is listed for (mm). */
+  lengthMm: number;
+  alternative: ShoeSizeOption | null;
 }
 
-export interface PoseLandmark {
-  x: number;
-  y: number;
-  z: number;
-  visibility?: number;
+export interface ShoeSizeOption {
+  eu: string;
+  usMen: string;
+  usWomen: string;
+  uk: string;
+  lengthMm: number;
 }
 
 export interface FootROI {

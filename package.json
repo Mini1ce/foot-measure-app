@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:detection": "node scripts/detection-smoke.cjs"
+    "test:detection": "node scripts/detection-smoke.cjs",
+    "test:accuracy": "node scripts/accuracy-sim.cjs --check"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.0.1",

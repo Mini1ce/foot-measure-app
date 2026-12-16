@@ -45,15 +45,26 @@ const {
   FootTracker,
 } = require('../src/lib/tracking/footTracker.ts');
 const { CardTracker } = require('../src/lib/tracking/cardTracker.ts');
+const TRACK = require('../src/constants/index.ts');
+// Frame spacing that spans FOOT_TRACK_MIN_DURATION_MS over one full window.
+const FRAME_MS = Math.ceil(TRACK.FOOT_TRACK_MIN_DURATION_MS / (TRACK.FOOT_TRACK_TARGET_SAMPLES - 1));
 const {
   createCardHomography,
   distanceOnPlaneMm,
+  refineCardHomographyWithCamera,
   transformPoint,
 } = require('../src/lib/calculations/homography.ts');
-const { measureFootGeometry } = require('../src/lib/calculations/footGeometry.ts');
+const {
+  estimateCameraCenter,
+  measureFootAgainstWall,
+  measureFootGeometry,
+  wallReferenceFromCard,
+} = require('../src/lib/calculations/footGeometry.ts');
 const {
   buildMeasurementResult,
   buildMeasurementResultFromMillimeters,
+  findShoeSizeEntry,
+  recommendShoeSize,
 } = require('../src/lib/calculations/dimensions.ts');
 const { canCaptureMeasurement } = require('../src/lib/calculations/measurementPolicy.ts');
 const {
@@ -68,6 +79,7 @@ const {
   stopMediaStream,
 } = require('../src/lib/camera/mediaStream.ts');
 const { copyFootMaskAndClose } = require('../src/lib/mediapipe/segmenterResult.ts');
+const { MaskTemporalFilter } = require('../src/lib/mediapipe/maskTemporalFilter.ts');
 const { FrameProcessingGate } = require('../src/lib/performance/frameProcessingGate.ts');
 
 const WIDTH = 640;
@@ -584,6 +596,510 @@ function testLetterboxGeometryAndModelMask() {
     assert.ok(result.lengthPx > 240 && result.lengthPx < 380, `model length at ${angleDeg}° was ${result.lengthPx}`);
     assert.ok(result.widthPx > 80 && result.widthPx < 190, `model width at ${angleDeg}° was ${result.widthPx}`);
   }
+
+  // A face or head the segmenter marks as skin is round (aspect ~1.3) and
+  // must not be accepted as a foot, even with a confident mask.
+  const faceData = new Float32Array(384 * 384);
+  for (let maskY = placement.y; maskY < placement.y + placement.height; maskY++) {
+    for (let maskX = placement.x; maskX < placement.x + placement.width; maskX++) {
+      const x = ((maskX - placement.x) / placement.width) * FALLBACK_ROI.width;
+      const y = ((maskY - placement.y) / placement.height) * FALLBACK_ROI.height;
+      if (((x - 215) / 110) ** 2 + ((y - 230) / 140) ** 2 <= 1) faceData[maskY * 384 + maskX] = 0.98;
+    }
+  }
+  const face = detectFootContourFromModelMask(
+    { data: faceData, width: 384, height: 384 },
+    FALLBACK_ROI,
+    placement,
+    WIDTH,
+    HEIGHT,
+    0.5
+  );
+  assert.equal(face.detected, false, 'a round face-like model mask must be rejected');
+}
+
+// Card scale error multiplies every foot measurement, so detected corners must
+// sit on the physical card outline, not on the dilated edge band around it.
+function testCardCornerSubpixelAccuracy() {
+  const frameWidth = 1280;
+  const frameHeight = 720;
+  const cases = [
+    { name: 'light card on grey floor', floor: [120, 120, 120], card: [235, 235, 235], border: null },
+    { name: 'dark card on light floor', floor: [200, 190, 180], card: [60, 60, 140], border: null },
+    { name: 'card with dark printed border', floor: [214, 214, 214], card: [248, 248, 248], border: [35, 35, 35] },
+  ];
+  for (const { name, floor, card, border } of cases) {
+    const left = 900;
+    const top = 450;
+    const cardWidth = 180;
+    const cardHeight = 113;
+    const frame = new cv.Mat(frameHeight, frameWidth, cv.CV_8UC4);
+    try {
+      for (let y = 0; y < frameHeight; y++) {
+        for (let x = 0; x < frameWidth; x++) {
+          const inside = x >= left && x < left + cardWidth && y >= top && y < top + cardHeight;
+          const onBorder = inside && border && (
+            x < left + 5 || x >= left + cardWidth - 5 || y < top + 5 || y >= top + cardHeight - 5
+          );
+          const colour = onBorder ? border : inside ? card : floor;
+          const index = (y * frameWidth + x) * 4;
+          frame.data[index] = colour[0];
+          frame.data[index + 1] = colour[1];
+          frame.data[index + 2] = colour[2];
+          frame.data[index + 3] = 255;
+        }
+      }
+      const result = detectCard(frame, frameWidth, frameHeight);
+      assert.equal(result.detected, true, `${name}: card should be detected`);
+      assert.equal(result.measurementReady, true, `${name}: issue was ${result.issue}`);
+      // Pixel centres are integers, so the card outline lies on half-pixels.
+      const expected = [
+        { x: left - 0.5, y: top - 0.5 },
+        { x: left + cardWidth - 0.5, y: top - 0.5 },
+        { x: left + cardWidth - 0.5, y: top + cardHeight - 0.5 },
+        { x: left - 0.5, y: top + cardHeight - 0.5 },
+      ];
+      result.corners.forEach((corner, index) => {
+        const error = Math.hypot(corner.x - expected[index].x, corner.y - expected[index].y);
+        assert.ok(error <= 0.5, `${name}: corner ${index} off by ${error.toFixed(2)} px`);
+      });
+      const footMm = distanceOnPlaneMm(
+        result.homography,
+        { x: 50, y: 50 },
+        { x: 50 + (260 * cardWidth) / 85.6, y: 50 }
+      );
+      assertNear(footMm, 260, 1, `${name}: 260 mm reference through card homography`);
+    } finally {
+      frame.delete();
+    }
+  }
+}
+
+// Phone test, 2026-12-08: a card back (white with a dark magnetic stripe) on
+// white tiles was never found. Grout lines merge with the card outline and
+// the stripe splits its interior, so no closed card-shaped contour exists;
+// the guided straight-edge search must still find and measure it.
+function testFaintCardBackOnTiles() {
+  const frameWidth = 720;
+  const frameHeight = 1280;
+  const guide = { x: frameWidth * 0.72, y: frameHeight * 0.7, width: frameWidth * 0.24, height: frameWidth * 0.24 };
+  const card = { left: Math.round(guide.x + 12), top: Math.round(guide.y + 40), width: 137, height: 86 };
+  // Brightness steps of 25 and 15 grey levels, no edge shadow. Weaker steps
+  // need the slight shadow a real card casts and are not asserted here.
+  for (const contrast of [25, 15]) {
+    let seed = contrast;
+    const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const raw = new cv.Mat(frameHeight, frameWidth, cv.CV_8UC4);
+    const frame = new cv.Mat();
+    try {
+      for (let y = 0; y < frameHeight; y++) {
+        for (let x = 0; x < frameWidth; x++) {
+          let value = 222 + (x % 160 < 2 || y % 160 < 2 ? -25 : 0);
+          const inside = x >= card.left && x < card.left + card.width && y >= card.top && y < card.top + card.height;
+          if (inside) {
+            const stripe = y >= card.top + card.height * 0.62 && y < card.top + card.height * 0.8;
+            value = stripe ? 40 : 222 + contrast;
+          }
+          value += (random() - 0.5) * 8;
+          const index = (y * frameWidth + x) * 4;
+          raw.data[index] = raw.data[index + 1] = raw.data[index + 2] = Math.max(0, Math.min(255, value));
+          raw.data[index + 3] = 255;
+        }
+      }
+      cv.GaussianBlur(raw, frame, new cv.Size(3, 3), 0);
+      const result = detectCard(frame, frameWidth, frameHeight, { guideRect: guide });
+      assert.equal(result.measurementReady, true, `contrast ${contrast}: card issue was ${result.issue}`);
+      assertNear(result.widthPx, card.width, 1, `contrast ${contrast}: card width`);
+      assertNear(result.heightPx, card.height, 1, `contrast ${contrast}: card height`);
+    } finally {
+      raw.delete();
+      frame.delete();
+    }
+  }
+}
+
+// Model edges must keep sub-mask-pixel position after upsampling to the ROI.
+/** Pinhole camera looking down at the floor (z = 0), slightly tilted. */
+function createTestCamera({ focal = 960, height = 560, pitchDeg = 4, rollDeg = -3, x = 0, y = 0 } = {}) {
+  const pitch = (pitchDeg * Math.PI) / 180;
+  const roll = (rollDeg * Math.PI) / 180;
+  // Rows of R (world -> camera); camera looks along -z with image y = -world y.
+  const rx = [[1, 0, 0], [0, Math.cos(pitch), -Math.sin(pitch)], [0, Math.sin(pitch), Math.cos(pitch)]];
+  const ry = [[Math.cos(roll), 0, Math.sin(roll)], [0, 1, 0], [-Math.sin(roll), 0, Math.cos(roll)]];
+  const base = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+  const mul = (a, b) => a.map((row) => [0, 1, 2].map((c) => row[0] * b[0][c] + row[1] * b[1][c] + row[2] * b[2][c]));
+  const rotation = mul(ry, mul(rx, base));
+  return {
+    center: [x, y, height],
+    project([px, py, pz]) {
+      const d = [px - x, py - y, pz - height];
+      const c = rotation.map((row) => row[0] * d[0] + row[1] * d[1] + row[2] * d[2]);
+      return { x: (focal * c[0]) / c[2] + 359.5, y: (focal * c[1]) / c[2] + 639.5 };
+    },
+  };
+}
+
+function testValidationStats() {
+  const { computeValidationStats, wilsonLowerBound } = require('../src/lib/validation/stats.ts');
+  const samples = [
+    { measuredLengthMm: 256.1, measuredWidthMm: 101, trueLengthMm: 255, trueWidthMm: 100 },
+    { measuredLengthMm: 251.0, measuredWidthMm: 97, trueLengthMm: 255, trueWidthMm: null },
+    { measuredLengthMm: 240.4, measuredWidthMm: 95, trueLengthMm: 241, trueWidthMm: 96 },
+    { measuredLengthMm: 999, measuredWidthMm: 1, trueLengthMm: 50, trueWidthMm: null }, // invalid truth
+  ];
+  const stats = computeValidationStats(samples);
+  assert.equal(stats.count, 3, 'samples with an implausible true length are ignored');
+  assert.ok(Math.abs(stats.withinToleranceRate - 2 / 3) < 1e-9);
+  assert.ok(Math.abs(stats.lengthBiasMm - (1.1 - 4 - 0.6) / 3) < 1e-9);
+  assert.equal(stats.widthCount, 2);
+  assert.ok(Math.abs(stats.widthMaeMm - 1) < 1e-9);
+  // Covering rule: 256.1 mm needs the 260 size and 251 mm fits the 250 size,
+  // so only the 240.4/241 pair lands on the true size.
+  assert.ok(Math.abs(stats.sizeMatchRate - 1 / 3) < 1e-9, 'size match follows the covering rule');
+  assert.equal(stats.meetsTarget, false, 'three samples can never prove 95%');
+  assert.ok(wilsonLowerBound(60, 60) < 0.95 && wilsonLowerBound(80, 80) >= 0.95,
+    'about 75+ all-passing measurements are needed to prove 95%');
+}
+
+function testCameraConstrainedHomography() {
+  // Card corners with +/-0.3 px noise. A free 8-parameter homography bends
+  // its perspective terms to fit that noise; 250 mm away from the card that
+  // is millimetres. The pose-constrained fit must stay well below that.
+  const camera = createTestCamera();
+  const card = [[100, 0], [185.6, 0], [185.6, 53.98], [100, 53.98]];
+  const noise = [[0.3, -0.2], [-0.3, 0.25], [0.2, 0.3], [-0.25, -0.3]];
+  const imageCorners = card.map((point, index) => {
+    const projected = camera.project([point[0], point[1], 0]);
+    return { x: projected.x + noise[index][0], y: projected.y + noise[index][1] };
+  });
+  // Order TL, TR, BR, BL in the image (world y up = image up).
+  const ordered = [imageCorners[3], imageCorners[2], imageCorners[1], imageCorners[0]];
+  const free = createCardHomography(ordered);
+  assert.ok(free, 'noisy card corners must still give a homography');
+  const refined = refineCardHomographyWithCamera(free, ordered, 720, 1280, 1000);
+  const heel = camera.project([0, 0, 0]);
+  const toe = camera.project([0, 260, 0]);
+  const freeError = Math.abs(distanceOnPlaneMm(free, heel, toe) - 260);
+  const refinedError = Math.abs(distanceOnPlaneMm(refined, heel, toe) - 260);
+  assert.ok(
+    refinedError < 0.6 && refinedError < freeError,
+    `camera-constrained homography error ${refinedError.toFixed(2)} mm (free ${freeError.toFixed(2)} mm)`
+  );
+  // A card that no pinhole camera could produce is left untouched.
+  const skewed = ordered.map((point, index) => (index === 1 ? { x: point.x + 6, y: point.y - 4 } : point));
+  const skewedFree = createCardHomography(skewed);
+  assert.deepEqual(refineCardHomographyWithCamera(skewedFree, skewed, 720, 1280, 1000), skewedFree);
+}
+
+// A white card back on cream tile is about as bright as the tile; only its
+// colour differs. Its magnetic stripe and printed box have far stronger edges
+// than its outline, so the colour path must find and size the outline.
+function testWhiteCardBackOnCreamTile() {
+  const frameWidth = 720;
+  const frameHeight = 1280;
+  const guide = { x: 495, y: 885, width: 174, height: 174 };
+  const card = { left: 507, top: 962, width: 150, height: 95 };
+  let seed = 7;
+  const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const raw = new cv.Mat(frameHeight, frameWidth, cv.CV_8UC4);
+  const frame = new cv.Mat();
+  try {
+    for (let y = 0; y < frameHeight; y++) {
+      for (let x = 0; x < frameWidth; x++) {
+        // Cream tile with a lighting gradient and grout every 180 px.
+        const light = 0.9 + 0.15 * (y / frameHeight);
+        let rgb = (x % 180 < 6 || y % 180 < 6) ? [150, 148, 118] : [200 * light, 202 * light, 176 * light];
+        const cx = x - card.left;
+        const cy = y - card.top;
+        if (cx >= 0 && cx < card.width && cy >= 0 && cy < card.height) {
+          rgb = [182, 196, 199];
+          if (cy >= 4 && cy < 20) rgb = [18, 20, 24]; // magnetic stripe near the wall-far edge
+          const inBox = cx >= 8 && cx < card.width - 8 && cy >= 62 && cy < card.height - 6;
+          const onBox = inBox && (cx < 10 || cx >= card.width - 10 || cy < 64 || cy >= card.height - 8);
+          if (onBox) rgb = [120, 128, 130];
+        }
+        const index = (y * frameWidth + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          raw.data[index + channel] = Math.max(0, Math.min(255, rgb[channel] + (random() - 0.5) * 6));
+        }
+        raw.data[index + 3] = 255;
+      }
+    }
+    cv.GaussianBlur(raw, frame, new cv.Size(3, 3), 0);
+    const result = detectCard(frame, frameWidth, frameHeight, { guideRect: guide });
+    assert.equal(result.measurementReady, true, `white card on cream tile: issue ${result.issue}`);
+    assertNear(result.widthPx, card.width, 1.2, 'white card on cream tile: width');
+    assertNear(result.heightPx, card.height, 1.2, 'white card on cream tile: height');
+  } finally {
+    raw.delete();
+    frame.delete();
+  }
+}
+
+// The phone runs detection on its main thread: a frame with no card (the
+// costliest case, every fallback runs) must stay far from freezing the page.
+// A large-kernel morphology pass once took 40 s per frame here.
+function testNoCardFrameIsFast() {
+  const frameWidth = 720;
+  const frameHeight = 1280;
+  const guide = { x: 495, y: 885, width: 174, height: 174 };
+  let seed = 11;
+  const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const frame = new cv.Mat(frameHeight, frameWidth, cv.CV_8UC4);
+  try {
+    for (let y = 0; y < frameHeight; y++) {
+      for (let x = 0; x < frameWidth; x++) {
+        const grout = x % 180 < 5 || y % 180 < 5;
+        const glare = Math.hypot(x - 560, y - 1000) < 70 ? 40 : 0;
+        const index = (y * frameWidth + x) * 4;
+        const base = [grout ? 150 : 200, grout ? 148 : 202, grout ? 118 : 176];
+        for (let c = 0; c < 3; c++) frame.data[index + c] = Math.min(255, base[c] + glare + (random() - 0.5) * 8);
+        frame.data[index + 3] = 255;
+      }
+    }
+    detectCard(frame, frameWidth, frameHeight, { guideRect: guide });
+    const started = Date.now();
+    const result = detectCard(frame, frameWidth, frameHeight, { guideRect: guide });
+    const elapsed = Date.now() - started;
+    assert.equal(result.measurementReady, false, 'no card means nothing to measure');
+    assert.ok(elapsed < 1500, `no-card frame took ${elapsed} ms (every fallback, desktop); a phone is several times slower`);
+  } finally {
+    frame.delete();
+  }
+}
+
+function testTiltPriorStabilizesCornerNoise() {
+  const { tiltPriorFromAngles } = require('../src/lib/sensors/deviceTilt.ts');
+  const { LEVEL_TILT_PRIOR } = require('../src/lib/pipeline/analyzeFrame.ts');
+  const flat = tiltPriorFromAngles(0, 0);
+  assertNear(flat.down[2], 1, 1e-9, 'a flat phone looks straight down');
+  const raised = tiltPriorFromAngles(10, 0);
+  assert.ok(raised.down[1] > 0.17, 'raising the top of the phone moves the floor point down the image');
+
+  // Level camera, but card corners off by 1-1.5 px in a trapezoid pattern:
+  // a free pose reads that as several degrees of tilt, which 250 mm from the
+  // card is many millimetres. A level or gravity prior holds it.
+  const camera = createTestCamera({ pitchDeg: 0, rollDeg: 0 });
+  const card = [[100, 0], [185.6, 0], [185.6, 53.98], [100, 53.98]];
+  const noise = [[-1.2, 0.4], [1.3, -0.3], [-0.8, 0.5], [0.9, -0.4]];
+  const imageCorners = card.map((point, index) => {
+    const projected = camera.project([point[0], point[1], 0]);
+    return { x: projected.x + noise[index][0], y: projected.y + noise[index][1] };
+  });
+  const ordered = [imageCorners[3], imageCorners[2], imageCorners[1], imageCorners[0]];
+  const free = createCardHomography(ordered);
+  const heel = camera.project([0, 0, 0]);
+  const toe = camera.project([0, 260, 0]);
+  const errorWith = (prior) => Math.abs(
+    distanceOnPlaneMm(refineCardHomographyWithCamera(free, ordered, 720, 1280, 960, 2, prior), heel, toe) - 260
+  );
+  const unconstrained = errorWith(null);
+  const level = errorWith(LEVEL_TILT_PRIOR);
+  const sensor = errorWith(flat);
+  assert.ok(unconstrained > 3, `corner noise should mislead a free pose (${unconstrained.toFixed(2)} mm)`);
+  assert.ok(level < unconstrained * 0.75, `level prior error ${level.toFixed(2)} mm vs ${unconstrained.toFixed(2)} mm`);
+  assert.ok(sensor < 1.5, `gravity prior error ${sensor.toFixed(2)} mm`);
+
+  // A truly tilted phone with a matching gravity reading keeps its accuracy.
+  const tilted = createTestCamera({ pitchDeg: 6, rollDeg: -4 });
+  const tiltedCorners = card.map((point) => {
+    const projected = tilted.project([point[0], point[1], 0]);
+    return { x: projected.x, y: projected.y };
+  });
+  const tiltedOrdered = [tiltedCorners[3], tiltedCorners[2], tiltedCorners[1], tiltedCorners[0]];
+  const pitch = (6 * Math.PI) / 180;
+  const roll = (-4 * Math.PI) / 180;
+  // World down (0,0,-1) through the test camera's rotation (see createTestCamera).
+  const down = [Math.sin(roll) * Math.cos(pitch), -Math.sin(pitch), Math.cos(roll) * Math.cos(pitch)];
+  const tiltedHomography = refineCardHomographyWithCamera(
+    createCardHomography(tiltedOrdered), tiltedOrdered, 720, 1280, 960, 2, { down, sigmaRad: 0.026 }
+  );
+  const tiltedError = Math.abs(
+    distanceOnPlaneMm(tiltedHomography, tilted.project([0, 0, 0]), tilted.project([0, 260, 0])) - 260
+  );
+  assert.ok(tiltedError < 0.6, `tilted phone with gravity prior: ${tiltedError.toFixed(2)} mm`);
+}
+
+function testWallMeasurementWithParallax() {
+  // Heel against the wall (y = 0), toe tip 10 mm and ball edges 18 mm above
+  // the floor. Silhouette points are projected from their real height, so
+  // they appear displaced away from the camera; the wall measurement must
+  // undo that and ignore the heel region entirely.
+  const camera = createTestCamera({ pitchDeg: 0, rollDeg: 0, x: 0, y: 150 });
+  const length = 262;
+  const width = 101;
+  const halfWidth = (t) => (width / 2) * (t < 0.3
+    ? 0.7 + t
+    : t > 0.85 ? Math.sqrt(Math.max(0, 1 - ((t - 0.85) / 0.15) ** 2)) : 1);
+  const world = [];
+  const steps = 4000;
+  for (let index = 0; index <= steps; index++) world.push([halfWidth(index / steps), (index / steps) * length]);
+  for (let index = steps; index >= 0; index--) world.push([-halfWidth(index / steps), (index / steps) * length]);
+  // Resample evenly along the outline (about one camera pixel apart), like a
+  // CHAIN_APPROX_NONE contour, then project each point from its edge height.
+  const outline = [];
+  let carried = 0;
+  for (let index = 1; index < world.length; index++) {
+    const [ax, ay] = world[index - 1];
+    const [bx, by] = world[index];
+    const segment = Math.hypot(bx - ax, by - ay);
+    while (carried <= segment && segment > 0) {
+      const amount = carried / segment;
+      const x = ax + (bx - ax) * amount;
+      const y = ay + (by - ay) * amount;
+      outline.push(camera.project([x, y, y > length * 0.97 ? 10 : 18]));
+      carried += 0.55;
+    }
+    carried -= segment;
+  }
+  const cardWorld = [[90, 53.98], [175.6, 53.98], [175.6, 0], [90, 0]];
+  const corners = cardWorld.map(([x, y]) => camera.project([x, y, 0]));
+  const homography = createCardHomography(corners);
+  assert.ok(homography);
+  const wall = wallReferenceFromCard(corners, homography);
+  assert.ok(wall, 'the card edge nearest the frame bottom is the wall');
+  const center = estimateCameraCenter(homography, 720, 1280, 960);
+  assert.ok(center && Math.abs(center.height - 560) < 5, 'camera height from the card homography');
+  const result = measureFootAgainstWall(outline, homography, wall, center);
+  assert.equal(result.detected, true);
+  const lengthMm = distanceOnPlaneMm(homography, result.heelPoint, result.toePoint);
+  const widthMm = distanceOnPlaneMm(homography, result.widestPoints[0], result.widestPoints[1]);
+  assert.ok(Math.abs(lengthMm - length) < 0.8, `wall length ${lengthMm.toFixed(2)} mm vs ${length}`);
+  assert.ok(Math.abs(widthMm - width) < 1.5, `wall width ${widthMm.toFixed(2)} mm vs ${width}`);
+  const uncorrected = measureFootAgainstWall(outline, homography, wall, null);
+  const uncorrectedLength = distanceOnPlaneMm(homography, uncorrected.heelPoint, uncorrected.toePoint);
+  assert.ok(uncorrectedLength - length > 1, 'without parallax correction the toe reads long');
+}
+
+function testModelMaskSubpixelUpsampling() {
+  const scale = 3;
+  const frameWidth = WIDTH * scale;
+  const frameHeight = HEIGHT * scale;
+  const roi = {
+    x: FALLBACK_ROI.x * scale,
+    y: FALLBACK_ROI.y * scale,
+    width: FALLBACK_ROI.width * scale,
+    height: FALLBACK_ROI.height * scale,
+  };
+  const placement = calculateLetterboxPlacement(roi.width, roi.height, 384);
+  // Move the toe by fractions of a fixture unit so the outline falls between
+  // mask pixels; nearest-neighbour upsampling snapped it by up to ~2.3 px.
+  for (const toeShift of [0, 0.45, 0.9]) {
+    const inside = (x, y) =>
+      ((x - 215) / 58) ** 2 + ((y - 230) / 140) ** 2 <= 1 ||
+      ((x - 215) / 70) ** 2 + ((y - 105 + toeShift) / 58) ** 2 <= 1 ||
+      ((x - 215) / 42) ** 2 + ((y - 365) / 42) ** 2 <= 1;
+    const data = new Float32Array(384 * 384);
+    const subsamples = 6;
+    for (let maskY = placement.y; maskY < placement.y + placement.height; maskY++) {
+      for (let maskX = placement.x; maskX < placement.x + placement.width; maskX++) {
+        // Probability = area coverage, so the 0.5 contour is the true outline.
+        let covered = 0;
+        for (let sy = 0; sy < subsamples; sy++) {
+          for (let sx = 0; sx < subsamples; sx++) {
+            const x = ((maskX - placement.x + (sx + 0.5) / subsamples) / placement.width) * FALLBACK_ROI.width;
+            const y = ((maskY - placement.y + (sy + 0.5) / subsamples) / placement.height) * FALLBACK_ROI.height;
+            if (inside(x, y)) covered++;
+          }
+        }
+        data[maskY * 384 + maskX] = covered / (subsamples * subsamples);
+      }
+    }
+    const result = detectFootContourFromModelMask(
+      { data, width: 384, height: 384 },
+      roi,
+      placement,
+      frameWidth,
+      frameHeight,
+      0.5
+    );
+    assert.equal(result.detected, true, 'soft model mask should produce a foot contour');
+    // Toe tip y=47-shift, heel y=407 in fixture units, three frame pixels each.
+    const expectedLength = (360 + toeShift) * scale;
+    assert.ok(
+      Math.abs(result.lengthPx - expectedLength) <= 1.25,
+      `upsampled model length was ${result.lengthPx.toFixed(2)}, expected ${expectedLength.toFixed(2)}`
+    );
+  }
+}
+
+function testMaskTemporalFilterStabilizesContour() {
+  const scale = 3;
+  const frameWidth = WIDTH * scale;
+  const frameHeight = HEIGHT * scale;
+  const roi = {
+    x: FALLBACK_ROI.x * scale,
+    y: FALLBACK_ROI.y * scale,
+    width: FALLBACK_ROI.width * scale,
+    height: FALLBACK_ROI.height * scale,
+  };
+  const placement = calculateLetterboxPlacement(roi.width, roi.height, 384);
+  // Deterministic pseudo-random sequence so the test never flakes.
+  let seed = 12345;
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const renderMask = (toeJitter, offsetX) => {
+    const data = new Float32Array(384 * 384);
+    const toeY = 105 + toeJitter;
+    for (let maskY = placement.y; maskY < placement.y + placement.height; maskY++) {
+      for (let maskX = placement.x; maskX < placement.x + placement.width; maskX++) {
+        const x = ((maskX - placement.x + 0.5) / placement.width) * FALLBACK_ROI.width - offsetX;
+        const y = ((maskY - placement.y + 0.5) / placement.height) * FALLBACK_ROI.height;
+        // Signed distance-like soft edge, as a network's logits would give.
+        const body = 1 - Math.sqrt(((x - 215) / 58) ** 2 + ((y - 230) / 140) ** 2);
+        const toes = 1 - Math.sqrt(((x - 215) / 70) ** 2 + ((y - toeY) / 58) ** 2);
+        const heel = 1 - Math.sqrt(((x - 215) / 42) ** 2 + ((y - 365) / 42) ** 2);
+        const level = Math.max(body, toes, heel);
+        let probability = 1 / (1 + Math.exp(-level * 14));
+        probability += (random() - 0.5) * 0.5; // per-pixel model noise
+        data[maskY * 384 + maskX] = Math.max(0, Math.min(1, probability));
+      }
+    }
+    return { data, width: 384, height: 384 };
+  };
+  const lengthOf = (mask) => {
+    const result = detectFootContourFromModelMask(mask, roi, placement, frameWidth, frameHeight, 0.5);
+    assert.equal(result.detected, true, 'jittered mask should still produce a foot');
+    return result.lengthPx;
+  };
+  const spread = (values) => {
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
+  };
+
+  const filter = new MaskTemporalFilter();
+  const rawLengths = [];
+  const filteredLengths = [];
+  for (let frame = 0; frame < 14; frame++) {
+    // The toe edge wobbles by up to +/-6 fixture units between frames.
+    const mask = renderMask((random() - 0.5) * 12, 0);
+    rawLengths.push(lengthOf(mask));
+    const filtered = filter.update(mask, 1000 + frame * 100);
+    if (frame > 0) assert.equal(filtered.reset, false, 'a still foot must not reset the average');
+    if (frame >= 3) filteredLengths.push(lengthOf(filtered.mask));
+  }
+  const rawSpread = spread(rawLengths.slice(3));
+  const filteredSpread = spread(filteredLengths);
+  assert.ok(
+    filteredSpread < rawSpread * 0.75,
+    `temporal filter should reduce length jitter (raw ${rawSpread.toFixed(2)} px, filtered ${filteredSpread.toFixed(2)} px)`
+  );
+
+  // A large movement must restart the average instead of drawing a ghost.
+  const moved = filter.update(renderMask(0, 120), 2500);
+  assert.equal(moved.reset, true, 'a moved foot must reset the average');
+  assert.ok(moved.overlapIou !== null && moved.overlapIou < 0.72);
+  // So must a pause longer than the gap limit.
+  assert.equal(filter.update(renderMask(0, 120), 3500).reset, true);
+  // And an empty frame after a foot (foot removed) must not keep the old foot.
+  const empty = filter.update({ data: new Float32Array(384 * 384), width: 384, height: 384 }, 3600);
+  assert.equal(empty.reset, true);
+  assert.ok(empty.mask.data.every((value) => value === 0));
+  console.log(
+    `Mask temporal filter length jitter: raw ${rawSpread.toFixed(2)} px -> filtered ${filteredSpread.toFixed(2)} px`
+  );
 }
 
 function testBundledFootModelAssets() {
@@ -591,7 +1107,8 @@ function testBundledFootModelAssets() {
   const model = fs.readFileSync(modelPath);
   assert.equal(
     crypto.createHash('sha256').update(model).digest('hex'),
-    '480a97381c7b59c32b6e29b9265ed4073c169eb4fc4bf3b7c71e67380952a130'
+    // FootNet model fine-tuned on cream-tile floor photos (ml/finetune).
+    'f7fef33aca9a93062f62f5c9c40232f02e66c437a071bb4ecc83e84f1054bacf'
   );
   assert.ok(model.includes(Buffer.from('TFLITE_METADATA')), 'model must contain MediaPipe metadata');
   for (const asset of [
@@ -688,7 +1205,7 @@ function addStableWindow(tracker, startTimestamp = 0) {
   const angles = [90, 91, 89, 90.5, 89.5, 90.2, 90];
   let update = null;
 
-  for (let index = 0; index < 7; index++) {
+  for (let index = 0; index < TRACK.FOOT_TRACK_TARGET_SAMPLES; index++) {
     update = tracker.update(
       createTrackedFoot({
         lengthMm: lengths[index],
@@ -696,7 +1213,7 @@ function addStableWindow(tracker, startTimestamp = 0) {
         angleDeg: angles[index],
       }),
       { ...TRACKING_CALIBRATION, ppm: scales[index] },
-      startTimestamp + index * 80
+      startTimestamp + index * FRAME_MS
     );
     assert.equal(update.status.sampleCount, index + 1, `sample ${index + 1} should be accepted`);
   }
@@ -708,7 +1225,7 @@ function testSevenFrameFootTracking() {
   const tracker = new FootTracker();
   const update = addStableWindow(tracker);
 
-  assert.equal(update.status.isStable, true, 'seven consistent observations should be stable');
+  assert.equal(update.status.isStable, true, 'a full window of consistent observations should be stable');
   assert.equal(update.status.phase, 'stable');
   assert.ok(update.measurement, 'stable tracking should produce a measurement');
   assert.ok(Math.abs(update.measurement.lengthMm - 260) < 0.01);
@@ -732,12 +1249,13 @@ function testOutlierAndMissHandling() {
   const recovered = tracker.update(createTrackedFoot(), TRACKING_CALIBRATION, 400);
   assert.equal(recovered.status.sampleCount, 4, 'tracking should resume after one outlier');
 
-  assert.equal(tracker.update(null, null, 500).status.sampleCount, 4);
-  assert.equal(tracker.update(null, null, 600).status.sampleCount, 4);
+  for (let miss = 1; miss < TRACK.FOOT_TRACK_MAX_MISSES; miss++) {
+    assert.equal(tracker.update(null, null, 400 + miss * 100).status.sampleCount, 4, 'a few failed frames keep the track');
+  }
   assert.equal(
-    tracker.update(null, null, 700).status.sampleCount,
+    tracker.update(null, null, 400 + TRACK.FOOT_TRACK_MAX_MISSES * 100).status.sampleCount,
     0,
-    'three processed misses should reset the track'
+    'FOOT_TRACK_MAX_MISSES processed misses in a row should reset the track'
   );
 }
 
@@ -751,15 +1269,15 @@ function testCoherentMovementRebasesTrack() {
     widthMm: 118,
     relativeCenterMm: { x: -40, y: 55 },
   };
-  const first = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 600);
+  const first = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 1000);
   assert.equal(first.status.isStable, false, 'movement must invalidate a previous stable result');
-  assert.equal(first.status.sampleCount, 7, 'one mismatch should not discard the good history');
+  assert.equal(first.status.sampleCount, TRACK.FOOT_TRACK_TARGET_SAMPLES, 'one mismatch should not discard the good history');
 
-  const duplicate = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 600);
+  const duplicate = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 1000);
   assert.equal(duplicate.sampleAccepted, false, 'a duplicate camera frame must not advance rebase');
-  assert.equal(duplicate.status.sampleCount, 7);
+  assert.equal(duplicate.status.sampleCount, TRACK.FOOT_TRACK_TARGET_SAMPLES);
 
-  const second = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 700);
+  const second = tracker.update(createTrackedFoot(movedFoot), TRACKING_CALIBRATION, 1100);
   assert.equal(second.status.sampleCount, 2, 'two coherent mismatches should start a new track');
   assert.equal(second.status.isStable, false);
   assert.equal(second.measurement, null);
@@ -772,7 +1290,7 @@ function testTimingGapAndManualReset() {
   assert.equal(tooSoon.sampleAccepted, false, 'samples closer than 80 ms should be skipped');
   assert.equal(tooSoon.status.sampleCount, 1);
 
-  const afterGap = tracker.update(createTrackedFoot(), TRACKING_CALIBRATION, 900);
+  const afterGap = tracker.update(createTrackedFoot(), TRACKING_CALIBRATION, TRACK.FOOT_TRACK_MAX_GAP_MS + 500);
   assert.equal(afterGap.status.sampleCount, 1, 'a long interruption should start a fresh track');
 
   tracker.reset();
@@ -787,19 +1305,75 @@ function testNoisyWindowWaitsForConsistency() {
     update = tracker.update(
       createTrackedFoot({ lengthMm: noisyLengths[index] }),
       TRACKING_CALIBRATION,
-      index * 80
+      index * FRAME_MS
     );
   }
 
-  assert.equal(update.status.sampleCount, 7);
+  assert.equal(update.status.sampleCount, TRACK.FOOT_TRACK_TARGET_SAMPLES);
   assert.equal(update.status.phase, 'stabilizing');
-  assert.equal(update.status.isStable, false, 'seven inconsistent samples must not be ready');
+  assert.equal(update.status.isStable, false, 'a window of inconsistent samples must not be ready');
   assert.equal(update.measurement, null);
 
-  for (let index = 0; index < 7; index++) {
-    update = tracker.update(createTrackedFoot(), TRACKING_CALIBRATION, 560 + index * 80);
+  for (let index = 0; index < TRACK.FOOT_TRACK_TARGET_SAMPLES; index++) {
+    update = tracker.update(createTrackedFoot(), TRACKING_CALIBRATION, (noisyLengths.length + index) * FRAME_MS);
   }
   assert.equal(update.status.isStable, true, 'a clean rolling window should recover to stable');
+}
+
+function testMillimetreSpreadBlocksLock() {
+  // 3.5% relative spread passes the old percentage gate (4.5%) but is
+  // 9 mm on a 260 mm foot: almost two shoe sizes. It must not lock.
+  const tracker = new FootTracker();
+  const wobbly = [255.5, 264.5, 256, 264, 260, 255.5, 264.5];
+  let update = null;
+  for (let index = 0; index < wobbly.length; index++) {
+    update = tracker.update(createTrackedFoot({ lengthMm: wobbly[index] }), TRACKING_CALIBRATION, index * FRAME_MS);
+  }
+  assert.equal(update.status.sampleCount, TRACK.FOOT_TRACK_TARGET_SAMPLES);
+  assert.equal(update.status.isStable, false, 'a 9 mm frame-to-frame spread must not lock a size');
+
+  const steady = new FootTracker();
+  const locked = addStableWindow(steady);
+  assert.equal(locked.status.isStable, true);
+  assert.ok(locked.measurement.lengthRangeMm <= 2, 'stable window range is reported in mm');
+  assert.ok(
+    locked.measurement.lengthUncertaintyMm >= 1 && locked.measurement.lengthUncertaintyMm < 1.5,
+    `uncertainty ${locked.measurement.lengthUncertaintyMm} should be systematic budget + small random part`
+  );
+}
+
+function testShoeSizeCoversFoot() {
+  // Covering rule: never hand out a size listed for a shorter foot.
+  assert.equal(findShoeSizeEntry(255).lengthMm, 255);
+  assert.equal(findShoeSizeEntry(255.9).lengthMm, 255, 'within the 1 mm grace keeps the size');
+  assert.equal(findShoeSizeEntry(256.5).lengthMm, 260, 'longer than size + grace goes up a size');
+  assert.equal(findShoeSizeEntry(252.6).lengthMm, 255, 'closest-size rounding down is not used');
+  assert.equal(findShoeSizeEntry(212).lengthMm, 215, 'just below the table maps to the smallest size');
+  assert.equal(findShoeSizeEntry(205), null, 'far below the table is unsupported');
+  assert.equal(findShoeSizeEntry(317), null, 'above the table is unsupported');
+
+  const middle = recommendShoeSize(253, 1.0);
+  assert.equal(middle.fit, 'exact');
+  assert.equal(middle.alternative, null);
+
+  const nearUpper = recommendShoeSize(255.5, 1.0);
+  assert.equal(nearUpper.lengthMm, 255);
+  assert.equal(nearUpper.fit, 'between-sizes', 'a foot near the boundary gets both sizes');
+  assert.equal(nearUpper.alternative.lengthMm, 260);
+
+  const nearLower = recommendShoeSize(251.5, 1.0);
+  assert.equal(nearLower.lengthMm, 255);
+  assert.equal(nearLower.alternative.lengthMm, 250);
+
+  const result = buildMeasurementResultFromMillimeters(255.5, 100, 2, {
+    confidence: 0.9,
+    quality: 'high',
+    calibrationMode: 'homography',
+    homographyValid: true,
+    lengthUncertaintyMm: 1.2,
+  });
+  assert.equal(result.lengthUncertaintyMm, 1.2);
+  assert.equal(result.shoeSize.fit, 'between-sizes');
 }
 
 function createCardResult(corners, overrides = {}) {
@@ -916,9 +1490,11 @@ function testCardTrackingRejectsCameraMovement() {
   assert.equal(status.sampleCount, 1);
   assert.equal(status.isStable, false);
 
-  assert.equal(tracker.update(null, WIDTH, HEIGHT, 400).sampleCount, 1);
-  status = tracker.update(null, WIDTH, HEIGHT, 500);
-  assert.equal(status.sampleCount, 0, 'two card misses should clear the track');
+  for (let miss = 1; miss < TRACK.CARD_TRACK_MAX_MISSES; miss++) {
+    assert.equal(tracker.update(null, WIDTH, HEIGHT, 300 + miss * 100).sampleCount, 1, 'a few failed card frames keep the track');
+  }
+  status = tracker.update(null, WIDTH, HEIGHT, 300 + TRACK.CARD_TRACK_MAX_MISSES * 100);
+  assert.equal(status.sampleCount, 0, 'CARD_TRACK_MAX_MISSES card misses in a row should clear the track');
   assert.equal(status.resetRequired, true);
 }
 
@@ -943,7 +1519,7 @@ function testFallbackAndCaptureGate() {
   };
   let update = null;
   for (let index = 0; index < 7; index++) {
-    update = fallbackTracker.update(createTrackedFoot(), fallbackCalibration, index * 80);
+    update = fallbackTracker.update(createTrackedFoot(), fallbackCalibration, index * FRAME_MS);
   }
   assert.equal(update.status.isStable, true, 'PPM fallback may stabilize for preview');
   assert.ok(update.measurement);
@@ -1136,12 +1712,24 @@ testLandscapePortraitAndPerspectiveHomography();
 testRotatedFootAndPerpendicularWidth();
 testPerspectiveCorrectedFootFixture();
 testLetterboxGeometryAndModelMask();
+testCardCornerSubpixelAccuracy();
+testFaintCardBackOnTiles();
+testModelMaskSubpixelUpsampling();
+testMaskTemporalFilterStabilizesContour();
+testCameraConstrainedHomography();
+testTiltPriorStabilizesCornerNoise();
+testWhiteCardBackOnCreamTile();
+testNoCardFrameIsFast();
+testWallMeasurementWithParallax();
+testValidationStats();
 testBundledFootModelAssets();
 testSevenFrameFootTracking();
 testOutlierAndMissHandling();
 testCoherentMovementRebasesTrack();
 testTimingGapAndManualReset();
 testNoisyWindowWaitsForConsistency();
+testMillimetreSpreadBlocksLock();
+testShoeSizeCoversFoot();
 testCardTrackingRejectsCameraMovement();
 testFallbackAndCaptureGate();
 testObjectCoverMapping();

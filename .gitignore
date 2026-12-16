@@ -21,7 +21,8 @@ __pycache__/
 /ml/data/raw/
 /ml/data/processed/
 /ml/data/packages/
-
+/ml/data/
+.pytest_cache/
 # next.js
 /.next/
 /out/
@@ -31,7 +32,9 @@ __pycache__/
 
 # misc
 .DS_Store
+desktop.ini
 *.pem
+/.tmp-uat/
 
 # debug
 npm-debug.log*
@@ -48,3 +51,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local HTTPS dev certificates
+/certificates
+
+# live frames posted from the phone in dev (contain personal photos)
+/.debug-frames

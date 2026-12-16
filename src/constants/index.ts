@@ -13,25 +13,28 @@ export const CARD_MAX_MEASUREMENT_AREA_RATIO = 0.18;
 export const CARD_CONFIDENCE_THRESHOLD = 0.64;
 export const CARD_MIN_EDGE_CONSISTENCY = 0.68;
 export const CARD_MIN_PERSPECTIVE_SCORE = 0.62;
-export const CARD_TRACK_TARGET_SAMPLES = 3;
+// Phones without a GPU analyse a frame every 1-5 s, so the trackers count
+// good frames and tolerate slow or failed ones in between; the agreement
+// checks (6 mm length range etc.) are what keep the result accurate.
+export const CARD_TRACK_TARGET_SAMPLES = 2;
+/**
+ * Live video follows the accepted card outline between frames and runs the
+ * full card search on every Nth frame (a phone spends most of a frame on the
+ * search; following also keeps the outline from jumping).
+ */
+export const CARD_FULL_SEARCH_EVERY = 4;
+/** How long a measurement that passed every gate stays saveable (ms). */
+export const CAPTURE_HOLD_MS = 4000;
+/** Saved on its own this long after a result passes every gate (ms); shorter than CAPTURE_HOLD_MS. */
+export const AUTO_SAVE_DELAY_MS = 1500;
 export const CARD_TRACK_MIN_SAMPLE_INTERVAL_MS = 80;
-export const CARD_TRACK_MAX_GAP_MS = 650;
+export const CARD_TRACK_MAX_GAP_MS = 8000;
+export const CARD_TRACK_MAX_MISSES = 4;
 export const CARD_TRACK_MAX_CENTER_SHIFT_RATIO = 0.035;
 export const CARD_TRACK_MAX_SCALE_SHIFT = 0.08;
 export const CARD_TRACK_MAX_ANGLE_SHIFT_RAD = (8 * Math.PI) / 180;
 
-// MediaPipe Pose landmark indices
-export const POSE_LANDMARKS = {
-  LEFT_ANKLE: 27,
-  RIGHT_ANKLE: 28,
-  LEFT_HEEL: 29,
-  RIGHT_HEEL: 30,
-  LEFT_FOOT_INDEX: 31,
-  RIGHT_FOOT_INDEX: 32,
-} as const;
-
-// ROI padding around foot landmarks (in pixels, before scaling)
-export const FOOT_ROI_PADDING = 0.05; // 5% of image dimension
+// Foot search limits
 export const FOOT_MAX_CARD_DISTANCE_MM = 500;
 
 // Custom FootNet segmenter deployment contract.
@@ -47,20 +50,65 @@ export const PROCESS_TIME_SAFETY_FACTOR = 1.35;
 
 // Placement zones are normalized display coordinates and are mapped back
 // through the video's object-cover crop before detection/inference.
-export const FOOT_GUIDE_RECT = { x: 110 / 640, y: 50 / 480, width: 330 / 640, height: 370 / 480 };
+// Both guides end on the same line: the wall the heel and the card touch.
+// The card guide keeps a margin from the screen edge so a card that looks
+// larger (phone held lower) is not cut off by the frame.
+export const FOOT_GUIDE_RECT = { x: 90 / 640, y: 50 / 480, width: 330 / 640, height: 400 / 480 };
 export const CARD_GUIDE_LAYOUT = {
-  x: 460 / 640,
+  x: 440 / 640,
   bottom: 30 / 480,
   width: 155 / 640,
 } as const;
 
-// Temporal foot tracking: seven consistent observations over roughly 0.5 s.
-export const FOOT_TRACK_TARGET_SAMPLES = 7;
+// Temporal foot tracking: five consistent observations, at least 80 ms apart.
+export const FOOT_TRACK_TARGET_SAMPLES = 5;
 export const FOOT_TRACK_MIN_SAMPLE_INTERVAL_MS = 80;
-export const FOOT_TRACK_MIN_DURATION_MS = 480;
-export const FOOT_TRACK_MAX_GAP_MS = 750;
-export const FOOT_TRACK_MAX_MISSES = 3;
+export const FOOT_TRACK_MIN_DURATION_MS = 320;
+export const FOOT_TRACK_MAX_GAP_MS = 8000;
+export const FOOT_TRACK_MAX_MISSES = 6;
 export const FOOT_TRACK_RESET_AFTER_OUTLIERS = 2;
+// Lock a result only when the frames agree in millimetres, not just in
+// percent: a 4.5% spread is 11 mm on an adult foot, two full shoe sizes.
+// Trimmed range = spread of the window after dropping one extreme per side.
+export const FOOT_TRACK_MAX_LENGTH_RANGE_MM = 6;
+export const FOOT_TRACK_MAX_WIDTH_RANGE_MM = 9;
+
+// Measurement uncertainty (1 sigma) used to flag "between two sizes".
+// The systematic part covers what frame-to-frame agreement cannot show
+// (mask bias at the toe, card printing, parallax model); the simulator
+// stays well inside it and real validation data should be used to tune it.
+export const LENGTH_SYSTEMATIC_SIGMA_MM = 1.0;
+// A foot may be this much longer than a size's listed foot length and still
+// get that size; beyond it the next size up is recommended.
+export const SHOE_SIZE_LENGTH_GRACE_MM = 1.0;
+
+// Without a gravity reading the camera is assumed to be held roughly level
+// (the app asks for a straight-down shot), within this 1-sigma tilt. The
+// card's own foreshortening is too weak a tilt cue to extrapolate 250 mm.
+export const CAMERA_LEVEL_PRIOR_SIGMA_DEG = 3;
+
+/**
+ * Heel-against-wall length runs from the wall line to the toe, so it is only
+ * right if the heel really touches the wall. When the visible outline stops
+ * more than this short of the wall line (a raised knee or the shin covering
+ * the heel), contact can't be confirmed and the frame is not measured.
+ * Real phone frames with the heel at the wall: 0–6.3 mm; a hidden heel that
+ * read 26 mm short: 16.7 mm.
+ */
+export const HEEL_VISIBLE_MAX_GAP_MM = 10;
+// With a gravity reading, frames from a phone tilted further than this are
+// not measured (the user is asked to hold it level). The simulation with a
+// sensor reading measures within 1 mm at 12° pitch or roll; people hold a
+// phone 8-11° off level without noticing, which an 8° limit kept refusing.
+export const MAX_CAMERA_TILT_DEG = 12;
+// Card corners must fit a pinhole camera within this RMS (px at 720 wide).
+export const CARD_CAMERA_FIT_MAX_RMS_PX = 1.2;
+/**
+ * Short side of the frame the live pipeline analyses. The camera is asked
+ * for 1080p; the foot is segmented and traced on a 720p-sized copy (the cost
+ * the phone was tuned for) while the card is read at full resolution.
+ */
+export const ANALYSIS_SHORT_SIDE_PX = 720;
 
 // Shoe size lookup table: [foot length in mm, EU, US Men, US Women, UK]
 export interface ShoeSizeEntry {

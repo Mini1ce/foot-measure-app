@@ -24,6 +24,8 @@ interface CameraViewProps {
   readiness: MeasurementReadiness;
   onProcessFrame: (video: HTMLVideoElement, canvas: HTMLCanvasElement) => void;
   onFlipCamera?: () => void;
+  /** Right-foot layout: guides mirrored left↔right. */
+  mirrored?: boolean;
 }
 
 export function CameraView({
@@ -38,6 +40,7 @@ export function CameraView({
   readiness,
   onProcessFrame,
   onFlipCamera,
+  mirrored = false,
 }: CameraViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number>(0);
@@ -116,7 +119,7 @@ export function CameraView({
       />
 
       {/* Alignment guide overlay */}
-      {showGuide && !readiness.canCapture && <GuideOverlay />}
+      {showGuide && !readiness.canCapture && <GuideOverlay mirrored={mirrored} />}
 
       {/* Top controls bar */}
       <div className="absolute top-3 left-3 right-3 flex items-start justify-between pointer-events-none">

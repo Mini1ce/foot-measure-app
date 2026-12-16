@@ -258,3 +258,354 @@ export function measureFootGeometry(
     shapeSignature: signature,
   };
 }
+
+// ─── Heel-against-wall measurement ─────────────────────────────────────────
+
+/**
+ * The wall the heel touches, located from the reference card pushed against
+ * the same wall. The heel itself is usually hidden by the leg from a phone
+ * held above the foot, so length is measured from this line to the toe tip.
+ */
+export interface WallReference {
+  /** Two image points on the wall-floor line (the card's wall-side edge). */
+  imageLine: [Point, Point];
+  /** The same line on the card plane, millimetres. */
+  planeLine: [Point, Point];
+  /** Unit normal on the card plane pointing away from the wall. */
+  planeNormal: Point;
+  /** Image point on the floor side (the card centre), for clipping masks. */
+  imageInterior: Point;
+}
+
+export interface CameraCenter {
+  x: number;
+  y: number;
+  /** Height above the floor, millimetres. */
+  height: number;
+}
+
+/**
+ * Wall line from the card edge lowest in the image. The on-screen guides put
+ * the wall at the bottom of the frame, so the card edge nearest the bottom is
+ * the one pushed against the wall.
+ */
+export function wallReferenceFromCard(
+  corners: Point[] | null,
+  homography: HomographyTransform | null
+): WallReference | null {
+  if (!corners || corners.length !== 4 || !homography) return null;
+  let bestEdge = -1;
+  let bestY = Number.NEGATIVE_INFINITY;
+  for (let edge = 0; edge < 4; edge++) {
+    const midY = (corners[edge].y + corners[(edge + 1) % 4].y) / 2;
+    if (midY > bestY) {
+      bestY = midY;
+      bestEdge = edge;
+    }
+  }
+  const imageA = corners[bestEdge];
+  const imageB = corners[(bestEdge + 1) % 4];
+  const planeA = transformPoint(homography, imageA);
+  const planeB = transformPoint(homography, imageB);
+  const imageInterior = corners.reduce(
+    (sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }),
+    { x: 0, y: 0 }
+  );
+  const planeInterior = transformPoint(homography, imageInterior);
+  if (!planeA || !planeB || !planeInterior) return null;
+  const length = distance(planeA, planeB);
+  if (!(length > 1)) return null;
+  const along = { x: (planeB.x - planeA.x) / length, y: (planeB.y - planeA.y) / length };
+  let normal = { x: -along.y, y: along.x };
+  if ((planeInterior.x - planeA.x) * normal.x + (planeInterior.y - planeA.y) * normal.y < 0) {
+    normal = { x: -normal.x, y: -normal.y };
+  }
+  return {
+    imageLine: [imageA, imageB],
+    planeLine: [planeA, planeB],
+    planeNormal: normal,
+    imageInterior,
+  };
+}
+
+/**
+ * Camera position on the card plane from the image-to-plane homography and a
+ * nominal focal length (principal point at the image centre). A 10% focal
+ * error moves the estimated height by about 10%, which only scales the small
+ * parallax correction below.
+ */
+export function estimateCameraCenter(
+  homography: HomographyTransform,
+  frameWidth: number,
+  frameHeight: number,
+  focalPx: number
+): CameraCenter | null {
+  const inverse = invertHomography(homography);
+  if (!inverse || !(focalPx > 0)) return null;
+  const [g11, g12, g13, g21, g22, g23, g31, g32, g33] = inverse.matrix;
+  const cx = frameWidth / 2 - 0.5;
+  const cy = frameHeight / 2 - 0.5;
+  // K^-1 * G, column by column.
+  const column = (a: number, b: number, c: number) => [(a - cx * c) / focalPx, (b - cy * c) / focalPx, c];
+  const m1 = column(g11, g21, g31);
+  const m2 = column(g12, g22, g32);
+  const m3 = column(g13, g23, g33);
+  const norm = (v: number[]) => Math.hypot(v[0], v[1], v[2]);
+  let scale = 2 / (norm(m1) + norm(m2));
+  if (!Number.isFinite(scale)) return null;
+  if (m3[2] * scale < 0) scale = -scale; // the plane lies in front of the camera
+  const r1 = m1.map((value) => value * scale);
+  const r2 = m2.map((value) => value * scale);
+  const t = m3.map((value) => value * scale);
+  const r3 = [
+    r1[1] * r2[2] - r1[2] * r2[1],
+    r1[2] * r2[0] - r1[0] * r2[2],
+    r1[0] * r2[1] - r1[1] * r2[0],
+  ];
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const center = { x: -dot(r1, t), y: -dot(r2, t), height: Math.abs(dot(r3, t)) };
+  return Number.isFinite(center.x) && Number.isFinite(center.y) && center.height > 50
+    ? center
+    : null;
+}
+
+/**
+ * The silhouette edge of a foot is above the floor (toe tip about 11 mm, ball
+ * edges about 18 mm). Seen from the camera it lands further from the point
+ * below the camera than it really is; move it back along that ray.
+ */
+function removeParallax(point: Point, camera: CameraCenter | null, heightMm: number): Point {
+  if (!camera || camera.height <= heightMm * 2) return point;
+  const amount = heightMm / camera.height;
+  return {
+    x: point.x + (camera.x - point.x) * amount,
+    y: point.y + (camera.y - point.y) * amount,
+  };
+}
+
+export const TOE_TIP_EDGE_HEIGHT_MM = 11;
+export const BALL_EDGE_HEIGHT_MM = 18;
+/**
+ * A ball edge's effective silhouette height depends on which way the camera
+ * sees it: the edge turned away from the camera reads higher, the edge facing
+ * it lower. Height = BALL_EDGE_HEIGHT_MM + this · (outward horizontal distance
+ * from below the camera / camera height), clamped to
+ * [0, BALL_EDGE_MAX_HEIGHT_MM].
+ *
+ * Empirical: fitted on 13 real phone frames of both feet with two-book ruler
+ * widths (2026-12-16). With a fixed 18 mm, width read +2 mm with the phone
+ * over the foot and up to +20 mm with it ~14 cm to the side (card-beside-foot
+ * framing puts it there); with this term, all frames read within ±3 mm
+ * except one whose card scale was also off. The synthetic foot in
+ * scripts/accuracy-sim.cjs does not show this effect, so the cause is not
+ * settled; re-check on new feet and phones.
+ */
+export const BALL_EDGE_HEIGHT_PER_SLOPE_MM = 120;
+export const BALL_EDGE_MAX_HEIGHT_MM = 60;
+
+function ballEdgeHeight(point: Point, outward: Point, camera: CameraCenter | null): number {
+  if (!camera) return BALL_EDGE_HEIGHT_MM;
+  const slope = ((point.x - camera.x) * outward.x + (point.y - camera.y) * outward.y) / camera.height;
+  return Math.max(0, Math.min(BALL_EDGE_MAX_HEIGHT_MM, BALL_EDGE_HEIGHT_MM + BALL_EDGE_HEIGHT_PER_SLOPE_MM * slope));
+}
+
+/**
+ * The two outline points that bound the ball of the foot on either side,
+ * measured square to the foot's axis. The axis is the centre line of the
+ * mid-foot and forefoot cross-sections (35-85% of the length): the ankle,
+ * and the leg when a mask includes it, stay out of it. Works in the wall
+ * frame (major = from the wall, minor = along it). Null when too sparse.
+ */
+function ballWidthPoints(
+  projected: ProjectedPoint[],
+  slices: WidthSlice[],
+  rawLength: number
+): { low: ProjectedPoint; high: ProjectedPoint; across: { major: number; minor: number } } | null {
+  const centre = slices.filter((slice) => slice.normalizedPosition >= 0.35 && slice.normalizedPosition <= 0.85);
+  if (centre.length < 8) return null;
+  // Least-squares centre line: minor = a + slope · major.
+  const meanMajor = centre.reduce((sum, slice) => sum + slice.centerMajor, 0) / centre.length;
+  const mids = centre.map((slice) => (slice.minimumMinor + slice.maximumMinor) / 2);
+  const meanMinor = mids.reduce((sum, value) => sum + value, 0) / mids.length;
+  let sxy = 0;
+  let sxx = 0;
+  centre.forEach((slice, index) => {
+    sxy += (slice.centerMajor - meanMajor) * (mids[index] - meanMinor);
+    sxx += (slice.centerMajor - meanMajor) ** 2;
+  });
+  if (!(sxx > 0)) return null;
+  // A foot turned more than ~20° from square to the wall is not trusted.
+  const slope = Math.max(-0.36, Math.min(0.36, sxy / sxx));
+  const norm = Math.hypot(1, slope);
+  const axis = { major: 1 / norm, minor: slope / norm };
+  const across = { major: -axis.minor, minor: axis.major };
+
+  // Ball band (50-74% of the length from the heel: the big- and little-toe
+  // joints), measured along the axis from the toe end.
+  const alongOf = (point: ProjectedPoint) => point.major * axis.major + point.minor * axis.minor;
+  const toeAlong = Math.max(...projected.map(alongOf));
+  const from = toeAlong - rawLength * 0.5;
+  // Stop short of the toes: a splayed little toe is not ball width.
+  const to = toeAlong - rawLength * 0.26;
+  const region = projected.filter((point) => {
+    const along = alongOf(point);
+    return along >= from && along <= to;
+  });
+  if (region.length < 20) return null;
+  const offsetOf = (point: ProjectedPoint) => point.major * across.major + point.minor * across.minor;
+  const sorted = [...region].sort((first, second) => offsetOf(first) - offsetOf(second));
+  // Trim a sliver of each end against single-pixel mask spurs.
+  const trim = Math.min(Math.floor(sorted.length * 0.01), 3);
+  return { low: sorted[trim], high: sorted[sorted.length - 1 - trim], across };
+}
+
+/**
+ * Measure a foot whose heel touches the wall. Length is the distance from the
+ * wall line to the toe tip along the wall normal; width is the robust
+ * cross-section in the 32-82% region, perpendicular to that normal. Parts of
+ * the outline behind 30% of the length (heel, leg overlap) never affect the
+ * result.
+ */
+export function measureFootAgainstWall(
+  imagePoints: Point[],
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): FootContourResult {
+  if (imagePoints.length < 12) return emptyResult();
+  const inverse = invertHomography(homography);
+  if (!inverse) return emptyResult();
+  const [wallA, wallB] = wall.planeLine;
+  const along = (() => {
+    const length = distance(wallA, wallB);
+    return { x: (wallB.x - wallA.x) / length, y: (wallB.y - wallA.y) / length };
+  })();
+  const normal = wall.planeNormal;
+
+  const projected: ProjectedPoint[] = [];
+  for (const image of imagePoints) {
+    const plane = transformPoint(homography, image);
+    if (!plane) return emptyResult();
+    const relativeX = plane.x - wallA.x;
+    const relativeY = plane.y - wallA.y;
+    projected.push({
+      image,
+      plane,
+      major: relativeX * normal.x + relativeY * normal.y,
+      minor: relativeX * along.x + relativeY * along.y,
+    });
+  }
+
+  const byDistance = [...projected].sort((first, second) => second.major - first.major);
+  const trim = byDistance.length >= 100 ? Math.floor(byDistance.length * 0.005) : 0;
+  const toe = byDistance[trim];
+  const rawLength = toe.major;
+  if (!(rawLength >= 100 && rawLength <= 400)) return emptyResult();
+
+  const toePlane = removeParallax(toe.plane, camera, TOE_TIP_EDGE_HEIGHT_MM);
+  const length = (toePlane.x - wallA.x) * normal.x + (toePlane.y - wallA.y) * normal.y;
+  const toeAlong = (toePlane.x - wallA.x) * along.x + (toePlane.y - wallA.y) * along.y;
+  const heelPlane = { x: wallA.x + along.x * toeAlong, y: wallA.y + along.y * toeAlong };
+
+  const binCount = 36;
+  const slices = buildWidthSlices(projected, 0, rawLength, binCount);
+  const candidateSlices = slices.filter(
+    (slice) => slice.normalizedPosition >= 0.32 && slice.normalizedPosition <= 0.82
+  );
+  if (candidateSlices.length < 8) return emptyResult();
+  const candidateWidths = candidateSlices.map((slice) => slice.width);
+  const representativeWidth = percentile(candidateWidths, 0.75);
+  const selectedSlice = candidateSlices.reduce((best, slice) =>
+    Math.abs(slice.width - representativeWidth) < Math.abs(best.width - representativeWidth)
+      ? slice
+      : best
+  );
+  // Width as a ruler takes it: the widest extent across the ball, square
+  // to the foot's own axis. The big-toe and little-toe joints bulge at
+  // different points along the foot, so no single cross-section reaches
+  // both; one slice read 6-8 mm short of the ruler on real feet.
+  const ball = ballWidthPoints(projected, slices, rawLength);
+  const widthPlane = ball
+    ? (() => {
+        const across = {
+          x: normal.x * ball.across.major + along.x * ball.across.minor,
+          y: normal.y * ball.across.major + along.y * ball.across.minor,
+        };
+        // low is on the -across side, high on the +across side.
+        return [
+          { point: ball.low.plane, outward: { x: -across.x, y: -across.y } },
+          { point: ball.high.plane, outward: across },
+        ].map(({ point, outward }) => removeParallax(point, camera, ballEdgeHeight(point, outward, camera)));
+      })()
+    : [selectedSlice.minimumMinor, selectedSlice.maximumMinor].map((minor) =>
+        removeParallax(
+          {
+            x: wallA.x + normal.x * selectedSlice.centerMajor + along.x * minor,
+            y: wallA.y + normal.y * selectedSlice.centerMajor + along.y * minor,
+          },
+          camera,
+          BALL_EDGE_HEIGHT_MM
+        )
+      );
+  // Plane direction of the width: across.major along the wall normal plus
+  // across.minor along the wall.
+  const acrossPlane = ball
+    ? {
+        x: normal.x * ball.across.major + along.x * ball.across.minor,
+        y: normal.y * ball.across.major + along.y * ball.across.minor,
+      }
+    : null;
+  if (acrossPlane) {
+    // The two bulges sit at different points along the foot. Downstream the
+    // width is the distance between widestPoints, so put both on one line
+    // square to the axis (through their midpoint): otherwise the staggered,
+    // diagonal span reads 5-15 mm wider than a ruler on real frames.
+    const mid = { x: (widthPlane[0].x + widthPlane[1].x) / 2, y: (widthPlane[0].y + widthPlane[1].y) / 2 };
+    for (let index = 0; index < 2; index++) {
+      const offset = (widthPlane[index].x - mid.x) * acrossPlane.x + (widthPlane[index].y - mid.y) * acrossPlane.y;
+      widthPlane[index] = { x: mid.x + acrossPlane.x * offset, y: mid.y + acrossPlane.y * offset };
+    }
+  }
+  const width = distance(widthPlane[0], widthPlane[1]);
+  if (width / length < 0.16 || width / length > 0.62) return emptyResult();
+
+  const toImage = (plane: Point) => transformPoint(inverse, plane);
+  const heelImage = toImage(heelPlane);
+  const toeImage = toImage(toePlane);
+  const widthFirst = toImage(widthPlane[0]);
+  const widthSecond = toImage(widthPlane[1]);
+  if (!heelImage || !toeImage || !widthFirst || !widthSecond) return emptyResult();
+
+  const medianWidth = median(candidateWidths);
+  const medianAbsoluteDeviation = median(candidateWidths.map((value) => Math.abs(value - medianWidth)));
+  const profileConsistency = medianWidth > 0
+    ? clamp01(1 - medianAbsoluteDeviation / (medianWidth * 0.28))
+    : 0;
+  const sliceCoverage = clamp01(candidateSlices.length / 18);
+  const geometryConfidence = clamp01(profileConsistency * 0.72 + sliceCoverage * 0.28);
+
+  const signature: number[] = [];
+  for (let segment = 0; segment < 10; segment++) {
+    const values = slices
+      .filter((slice) => slice.normalizedPosition >= segment / 10 && slice.normalizedPosition < (segment + 1) / 10)
+      .map((slice) => slice.width / rawLength);
+    signature.push(values.length > 0 ? median(values) : 0);
+  }
+
+  const sampleStep = Math.max(1, Math.ceil(imagePoints.length / 500));
+  return {
+    detected: true,
+    lengthPx: distance(heelImage, toeImage),
+    widthPx: distance(widthFirst, widthSecond),
+    contourPoints: imagePoints.filter((_, index) => index % sampleStep === 0),
+    heelPoint: heelImage,
+    toePoint: toeImage,
+    widestPoints: [widthFirst, widthSecond],
+    geometryConfidence,
+    shapeSignature: signature,
+    measuredRegionPoints: projected
+      .filter((point, index) => point.major >= rawLength * 0.3 && index % sampleStep === 0)
+      .map((point) => point.image),
+  };
+}
+

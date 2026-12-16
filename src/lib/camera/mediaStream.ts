@@ -73,17 +73,22 @@ export function waitForLoadedMetadata(
   video: HTMLVideoElement,
   timeoutMs = 8000
 ): Promise<void> {
-  if (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth > 0 && video.videoHeight > 0) {
-    return Promise.resolve();
-  }
+  const hasSize = () =>
+    video.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth > 0 && video.videoHeight > 0;
+  if (hasSize()) return Promise.resolve();
   return new Promise((resolve, reject) => {
+    // Some Android browsers fire loadedmetadata with a 0×0 size and only
+    // report the real size later (resize / loadeddata), or never fire it at
+    // all for a stream that is already flowing, so listen widely and poll.
+    const events = ['loadedmetadata', 'loadeddata', 'canplay', 'resize', 'playing'] as const;
     const cleanup = () => {
       window.clearTimeout(timer);
-      video.removeEventListener('loadedmetadata', handleMetadata);
+      window.clearInterval(poll);
+      for (const name of events) video.removeEventListener(name, check);
       video.removeEventListener('error', handleError);
     };
-    const handleMetadata = () => {
-      if (video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    const check = () => {
+      if (!hasSize()) return;
       cleanup();
       resolve();
     };
@@ -93,9 +98,10 @@ export function waitForLoadedMetadata(
     };
     const timer = window.setTimeout(() => {
       cleanup();
-      reject(new CameraSetupError('metadata-timeout', 'กล้องตอบสนองช้าเกินไป กรุณาลองเปิดกล้องใหม่'));
+      reject(new CameraSetupError('metadata-timeout', 'กล้องตอบสนองช้าเกินไป กรุณาปิดแท็บอื่นที่ใช้กล้อง แล้วลองเปิดกล้องใหม่'));
     }, timeoutMs);
-    video.addEventListener('loadedmetadata', handleMetadata);
+    const poll = window.setInterval(check, 250);
+    for (const name of events) video.addEventListener(name, check);
     video.addEventListener('error', handleError);
   });
 }
