@@ -1,7 +1,7 @@
 'use client';
 
 import { unlockFeedbackAudio } from '@/lib/ui/feedback';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AppStep,
   CardDetectionResult,
@@ -25,6 +25,8 @@ import { captureFrameBlob, captureValidationSnapshot } from '@/lib/validation/ca
 import type { FootSide, ValidationCapture } from '@/lib/validation/store';
 import type { FrameRois } from '@/lib/pipeline/analyzeFrame';
 import { currentTiltPrior, enableDeviceTilt, tiltDiagnostics, tiltSourceNow } from '@/lib/sensors/deviceTilt';
+
+const subscribeNever = () => () => {};
 
 function initialCardTrackingStatus(): CardTrackingStatus {
   return {
@@ -151,31 +153,62 @@ export default function MeasurePage() {
   // computer (app/api/debug-frame) so it can be replayed offline.
   // `saved`: the result the user just saved (sent automatically, so its
   // numbers reach the computer without being typed in).
+  // Hidden tester tool on the public site: /measure?debug=1 lets a tester
+  // share the current frame (and its timing log) from the phone itself.
+  // Nothing is uploaded anywhere; the tester chooses where to send it.
+  const debugParam = useSyncExternalStore(
+    subscribeNever,
+    () => new URLSearchParams(window.location.search).has('debug'),
+    () => false
+  );
+
+  const buildDebugRecord = useCallback(async (saved?: MeasurementResult) => {
+    const { blob, capture } = await captureFrameBlob(
+      videoRef.current,
+      footContour,
+      cardDetection,
+      latestRoisRef.current
+    );
+    const record = {
+      id: `${saved ? 'saved' : 'live'}-${Date.now()}`,
+      createdAt: Date.now(),
+      measuredLengthMm: (saved ?? latestMeasurement)?.footLengthMm ?? 0,
+      measuredWidthMm: (saved ?? latestMeasurement)?.footWidthMm ?? 0,
+      confidence: readiness.confidence,
+      quality: readiness.quality,
+      trueLengthMm: 0,
+      trueWidthMm: null,
+      footSide,
+      note: `${saved ? `saved ${saved.footLengthMm?.toFixed(1)}x${saved.footWidthMm?.toFixed(1)}mm q ${saved.quality} c ${saved.confidence.toFixed(2)}; ` : ''}live: opencv ${opencvReady} model ${footSegmenterReady} frame ${readiness.processingTimeMs.toFixed(0)}ms [${Object.entries(readiness.stageTimesMs ?? {}).map(([stage, ms]) => `${stage} ${ms}`).join(', ')}] heap ${(((performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6).toFixed(0)}MB; card ${cardDetection?.issue ?? (cardDetection?.measurementReady ? 'ready' : 'none')}; foot ${footContour?.detected ? 'found' : 'none'}; guidance ${readiness.guidance.join(',')}; tilt ${tiltSourceNow()} [${tiltDiagnostics()}]`,
+      userAgent: navigator.userAgent,
+      capture,
+      // Gravity reading at upload time, so the frame replays with the
+      // same tilt prior the phone used (null: no fresh sensor reading).
+      tiltPrior: currentTiltPrior(capture.frameWidth, capture.frameHeight) ?? null,
+    };
+    return { blob, record };
+  }, [videoRef, footContour, cardDetection, latestMeasurement, readiness, opencvReady, footSegmenterReady, footSide]);
+
+  const handlePrepareDebugFile = useCallback(async (): Promise<File> => {
+    const { blob, record } = await buildDebugRecord();
+    const frameImage = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+      reader.readAsDataURL(blob);
+    });
+    const body = JSON.stringify({
+      schema: 'foot-measure-validation/v1',
+      exportedAt: new Date().toISOString(),
+      records: [{ ...record, capture: { ...record.capture, frameImage } }],
+    });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    return new File([body], `foot-frame-${stamp}.json`, { type: 'application/json' });
+  }, [buildDebugRecord]);
+
   const handleSendDebugFrame = useCallback(async (saved?: MeasurementResult): Promise<string | null> => {
     try {
-      const { blob, capture } = await captureFrameBlob(
-        videoRef.current,
-        footContour,
-        cardDetection,
-        latestRoisRef.current
-      );
-      const record = {
-        id: `${saved ? 'saved' : 'live'}-${Date.now()}`,
-        createdAt: Date.now(),
-        measuredLengthMm: (saved ?? latestMeasurement)?.footLengthMm ?? 0,
-        measuredWidthMm: (saved ?? latestMeasurement)?.footWidthMm ?? 0,
-        confidence: readiness.confidence,
-        quality: readiness.quality,
-        trueLengthMm: 0,
-        trueWidthMm: null,
-        footSide,
-        note: `${saved ? `saved ${saved.footLengthMm?.toFixed(1)}x${saved.footWidthMm?.toFixed(1)}mm q ${saved.quality} c ${saved.confidence.toFixed(2)}; ` : ''}live: opencv ${opencvReady} model ${footSegmenterReady} frame ${readiness.processingTimeMs.toFixed(0)}ms [${Object.entries(readiness.stageTimesMs ?? {}).map(([stage, ms]) => `${stage} ${ms}`).join(', ')}] heap ${(((performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6).toFixed(0)}MB; card ${cardDetection?.issue ?? (cardDetection?.measurementReady ? 'ready' : 'none')}; foot ${footContour?.detected ? 'found' : 'none'}; guidance ${readiness.guidance.join(',')}; tilt ${tiltSourceNow()} [${tiltDiagnostics()}]`,
-        userAgent: navigator.userAgent,
-        capture,
-        // Gravity reading at upload time, so the frame replays with the
-        // same tilt prior the phone used (null: no fresh sensor reading).
-        tiltPrior: currentTiltPrior(capture.frameWidth, capture.frameHeight) ?? null,
-      };
+      const { blob, record } = await buildDebugRecord(saved);
       const form = new FormData();
       form.append('record', JSON.stringify(record));
       form.append('frame', blob, 'frame.png');
@@ -187,7 +220,7 @@ export default function MeasurePage() {
       console.warn('[DebugFrame] upload failed:', message);
       return message;
     }
-  }, [videoRef, footContour, cardDetection, latestMeasurement, readiness, opencvReady, footSegmenterReady, footSide]);
+  }, [buildDebugRecord]);
 
   const handleCapture = useCallback((measurement: MeasurementResult) => {
     // Keep the frame and geometry for an optional accuracy-test record.
@@ -318,6 +351,7 @@ export default function MeasurePage() {
               onCapture={handleCapture}
               onFlipCamera={handleFlipCamera}
               onSendDebugFrame={process.env.NODE_ENV === 'development' ? handleSendDebugFrame : undefined}
+              onPrepareDebugFile={process.env.NODE_ENV !== 'development' && debugParam ? handlePrepareDebugFile : undefined}
               latestMeasurement={latestMeasurement}
               opencvReady={opencvReady}
               footSegmenterReady={footSegmenterReady}

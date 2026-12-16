@@ -1757,12 +1757,16 @@ function bestMatch(window: any, template: any): { x: number; y: number; score: n
  */
 export function followCardPatch(image: any, previous: CardPatch, maxShift = 16): Point | null {
   // Coarse: half resolution over the whole reach.
+  // The window is clipped at the image border: the card often lies near the
+  // frame edge (right foot: card at the left edge), and a window that had
+  // to fit whole meant the card was never followed there, so every frame
+  // ran the full search. The match must still be an interior peak.
   const reach = Math.ceil(maxShift / 2);
-  const x0 = (previous.x - reach * 2) & ~1;
-  const y0 = (previous.y - reach * 2) & ~1;
-  const width = previous.full.cols + reach * 4;
-  const height = previous.full.rows + reach * 4;
-  if (x0 < 0 || y0 < 0 || x0 + width > image.cols || y0 + height > image.rows) return null;
+  const x0 = Math.max(0, previous.x - reach * 2) & ~1;
+  const y0 = Math.max(0, previous.y - reach * 2) & ~1;
+  const width = (Math.min(image.cols, previous.x + previous.full.cols + reach * 2) - x0) & ~1;
+  const height = (Math.min(image.rows, previous.y + previous.full.rows + reach * 2) - y0) & ~1;
+  if (width < previous.full.cols + 4 || height < previous.full.rows + 4) return null;
   let coarseWindow: any = null;
   let fineWindow: any = null;
   try {
@@ -1775,10 +1779,12 @@ export function followCardPatch(image: any, previous: CardPatch, maxShift = 16):
     // fraction of a full-resolution pixel.
     const guessX = Math.round(x0 + coarse.x * 2 - previous.x);
     const guessY = Math.round(y0 + coarse.y * 2 - previous.y);
-    const fx = previous.x + guessX - 3;
-    const fy = previous.y + guessY - 3;
-    if (fx < 0 || fy < 0 || fx + previous.full.cols + 6 > image.cols || fy + previous.full.rows + 6 > image.rows) return null;
-    fineWindow = grayOf(image, fx, fy, previous.full.cols + 6, previous.full.rows + 6, false);
+    const fx = Math.max(0, previous.x + guessX - 3);
+    const fy = Math.max(0, previous.y + guessY - 3);
+    const fineWidth = Math.min(previous.x + guessX + previous.full.cols + 3, image.cols) - fx;
+    const fineHeight = Math.min(previous.y + guessY + previous.full.rows + 3, image.rows) - fy;
+    if (fineWidth < previous.full.cols + 2 || fineHeight < previous.full.rows + 2) return null;
+    fineWindow = grayOf(image, fx, fy, fineWidth, fineHeight, false);
     if (!fineWindow) return null;
     const fine = bestMatch(fineWindow, previous.full);
     if (!fine || fine.score < 0.9) return null;
