@@ -2,6 +2,7 @@ import {
   CARD_TRACK_MAX_ANGLE_SHIFT_RAD,
   CARD_TRACK_MAX_CENTER_SHIFT_RATIO,
   CARD_TRACK_MAX_GAP_MS,
+  CARD_TRACK_MAX_MISSES,
   CARD_TRACK_MAX_SCALE_SHIFT,
   CARD_TRACK_MIN_SAMPLE_INTERVAL_MS,
   CARD_TRACK_TARGET_SAMPLES,
@@ -129,7 +130,7 @@ export class CardTracker {
     if (!sample) {
       this.misses++;
       const hadTrack = this.samples.length > 0;
-      if (this.misses >= 2) this.reset();
+      if (this.misses >= CARD_TRACK_MAX_MISSES) this.reset();
       return this.status(hadTrack && this.samples.length === 0, result?.issue ?? 'not-found');
     }
 

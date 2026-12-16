@@ -2,9 +2,16 @@ import {
   CalibrationMode,
   MeasurementResult,
   QualityStatus,
+  ShoeSizeOption,
   ShoeSizeRecommendation,
 } from '@/types';
-import { CARD_WIDTH_MM, SHOE_SIZE_TABLE, ShoeSizeEntry } from '@/constants';
+import {
+  CARD_WIDTH_MM,
+  LENGTH_SYSTEMATIC_SIGMA_MM,
+  SHOE_SIZE_LENGTH_GRACE_MM,
+  SHOE_SIZE_TABLE,
+  ShoeSizeEntry,
+} from '@/constants';
 
 /**
  * Calculate pixels-per-millimeter ratio from detected card width in pixels.
@@ -37,35 +44,70 @@ export function euclideanDistance(
 }
 
 /**
- * Find the closest shoe size entry for a given foot length in mm.
+ * Shoe size for a foot length in mm: the smallest size whose listed foot
+ * length covers the foot (allowing SHOE_SIZE_LENGTH_GRACE_MM). Picking the
+ * closest size instead would hand a 254 mm foot a 250 mm shoe, which is the
+ * wrong direction to err in.
  */
 export function findShoeSizeEntry(footLengthMm: number): ShoeSizeEntry | null {
-  if (footLengthMm <= 0 || SHOE_SIZE_TABLE.length === 0) return null;
-  const minimumLength = SHOE_SIZE_TABLE[0].lengthMm;
-  const maximumLength = SHOE_SIZE_TABLE[SHOE_SIZE_TABLE.length - 1].lengthMm;
-  if (footLengthMm < minimumLength || footLengthMm > maximumLength) return null;
-
-  let closest: ShoeSizeEntry = SHOE_SIZE_TABLE[0];
-  let minDiff = Math.abs(footLengthMm - SHOE_SIZE_TABLE[0].lengthMm);
-
+  if (!Number.isFinite(footLengthMm) || footLengthMm <= 0 || SHOE_SIZE_TABLE.length === 0) return null;
+  const first = SHOE_SIZE_TABLE[0];
+  const step = SHOE_SIZE_TABLE.length > 1 ? SHOE_SIZE_TABLE[1].lengthMm - first.lengthMm : 5;
+  // Below the table by more than one size step: a child's size we do not list.
+  if (footLengthMm < first.lengthMm - step) return null;
   for (const entry of SHOE_SIZE_TABLE) {
-    const diff = Math.abs(footLengthMm - entry.lengthMm);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closest = entry;
-    }
+    if (entry.lengthMm + SHOE_SIZE_LENGTH_GRACE_MM >= footLengthMm) return entry;
   }
-  return closest;
+  return null;
+}
+
+function sizeOption(entry: ShoeSizeEntry): ShoeSizeOption {
+  return {
+    eu: entry.eu,
+    usMen: entry.usMen,
+    usWomen: entry.usWomen,
+    uk: entry.uk,
+    lengthMm: entry.lengthMm,
+  };
 }
 
 /**
- * Determine fit description based on foot length vs table entry.
+ * Size recommendation that is honest about measurement uncertainty: when
+ * footLength +/- uncertainty spans two sizes, report both instead of guessing.
+ * The primary size is always the one for the measured length.
  */
-function determineFit(footLengthMm: number, entryLengthMm: number): ShoeSizeRecommendation['fit'] {
-  const diff = footLengthMm - entryLengthMm;
-  if (Math.abs(diff) <= 2.5) return 'exact';
-  if (diff > 0) return 'half-size-up';
-  return 'half-size-down';
+export function recommendShoeSize(
+  footLengthMm: number,
+  lengthUncertaintyMm: number = LENGTH_SYSTEMATIC_SIGMA_MM
+): ShoeSizeRecommendation | null {
+  const primary = findShoeSizeEntry(footLengthMm);
+  if (!primary) return null;
+  const margin = Number.isFinite(lengthUncertaintyMm) ? Math.max(0, lengthUncertaintyMm) : 0;
+  const larger = findShoeSizeEntry(footLengthMm + margin);
+  const smaller = findShoeSizeEntry(footLengthMm - margin);
+  const alternative =
+    larger && larger.lengthMm !== primary.lengthMm
+      ? larger
+      : smaller && smaller.lengthMm !== primary.lengthMm
+        ? smaller
+        : null;
+  return {
+    ...sizeOption(primary),
+    fit: alternative ? 'between-sizes' : 'exact',
+    alternative: alternative ? sizeOption(alternative) : null,
+  };
+}
+
+/**
+ * Combined 1-sigma length uncertainty: the systematic budget plus the
+ * standard error of the window median from the frame-to-frame spread.
+ */
+export function combineLengthUncertainty(frameSigmaMm: number, sampleCount: number): number {
+  const randomPart =
+    Number.isFinite(frameSigmaMm) && sampleCount > 0
+      ? (1.2533 * Math.max(0, frameSigmaMm)) / Math.sqrt(sampleCount)
+      : 0;
+  return Math.hypot(LENGTH_SYSTEMATIC_SIGMA_MM, randomPart);
 }
 
 /**
@@ -93,6 +135,8 @@ export interface MeasurementQualityInput {
   calibrationMode: CalibrationMode;
   homographyValid: boolean;
   warnings?: string[];
+  /** 1-sigma length uncertainty; defaults to the systematic budget alone. */
+  lengthUncertaintyMm?: number;
 }
 
 /** Build a result from temporally aggregated, already-calibrated dimensions. */
@@ -113,22 +157,17 @@ export function buildMeasurementResultFromMillimeters(
   const footLengthCm = footLengthMm / 10;
   const footWidthCm = footWidthMm / 10;
 
-  const entry = findShoeSizeEntry(footLengthMm);
-
+  const lengthUncertaintyMm = qualityInput.lengthUncertaintyMm ?? LENGTH_SYSTEMATIC_SIGMA_MM;
+  const recommendation = recommendShoeSize(footLengthMm, lengthUncertaintyMm);
   const shoeSize: ShoeSizeRecommendation | null =
-    qualityInput.quality === 'low' || !qualityInput.homographyValid || !entry
-      ? null
-      : {
-    eu: entry.eu,
-    usMen: entry.usMen,
-    usWomen: entry.usWomen,
-    uk: entry.uk,
-    fit: determineFit(footLengthMm, entry.lengthMm),
-  };
+    qualityInput.quality === 'low' || !qualityInput.homographyValid ? null : recommendation;
 
   return {
     footLengthCm: Math.round(footLengthCm * 10) / 10,
     footWidthCm: Math.round(footWidthCm * 10) / 10,
+    footLengthMm,
+    footWidthMm,
+    lengthUncertaintyMm,
     ppm,
     timestamp: Date.now(),
     confidence: Math.max(0, Math.min(1, qualityInput.confidence)),
@@ -137,7 +176,7 @@ export function buildMeasurementResultFromMillimeters(
     homographyValid: qualityInput.homographyValid,
     warnings: [
       ...(qualityInput.warnings ?? []),
-      ...(!entry ? ['ความยาวอยู่นอกช่วงตารางไซซ์รองเท้าที่รองรับ'] : []),
+      ...(!recommendation ? ['ความยาวอยู่นอกช่วงตารางไซซ์รองเท้าที่รองรับ'] : []),
     ],
     shoeSize,
   };
@@ -149,7 +188,7 @@ export function buildMeasurementResultFromMillimeters(
  * should produce between 3 and 50 pixels/mm.
  */
 export function isValidPPM(ppm: number): boolean {
-  return ppm >= 1.5 && ppm <= 80;
+  return ppm >= 1.0 && ppm <= 80;
 }
 
 /**

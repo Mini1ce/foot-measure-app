@@ -3,16 +3,27 @@
 import { MeasurementResult } from '@/types';
 import { MeasurementCard } from '@/components/ui/MeasurementCard';
 import { Share2, Download } from 'lucide-react';
+import { ValidationPanel } from '@/components/validation/ValidationPanel';
+import type { ValidationCapture } from '@/lib/validation/store';
+import { FOOT_TRACK_TARGET_SAMPLES } from '@/constants';
+
+import type { FootSide } from '@/lib/validation/store';
 
 interface Step3ResultsProps {
   measurement: MeasurementResult;
+  capture?: ValidationCapture | null;
   onRemeasure: () => void;
+  footSide?: FootSide;
 }
 
-export function Step3Results({ measurement, onRemeasure }: Step3ResultsProps) {
+export function Step3Results({ measurement, capture = null, onRemeasure, footSide = 'right' }: Step3ResultsProps) {
   const handleShare = async () => {
-    const shoeText = measurement.shoeSize
-      ? `\nแนวทางไซซ์รองเท้า: EU ${measurement.shoeSize.eu} | US Men ${measurement.shoeSize.usMen} | US Women ${measurement.shoeSize.usWomen} | UK ${measurement.shoeSize.uk}`
+    const size = measurement.shoeSize;
+    const shoeText = size
+      ? `\nแนวทางไซซ์รองเท้า: EU ${size.eu} | US Men ${size.usMen} | US Women ${size.usWomen} | UK ${size.uk}` +
+        (size.alternative
+          ? `\nอยู่ระหว่างไซซ์ อาจใส่ได้: EU ${size.alternative.eu} | US Men ${size.alternative.usMen} | US Women ${size.alternative.usWomen} | UK ${size.alternative.uk}`
+          : '')
       : '';
     const text = `ขนาดเท้า: ${measurement.footLengthCm} ซม. × ${measurement.footWidthCm} ซม.${shoeText}\nวัดด้วย FootMeasure 📏`;
 
@@ -31,8 +42,8 @@ export function Step3Results({ measurement, onRemeasure }: Step3ResultsProps) {
       {/* Header */}
       <div className="text-center">
         <div className="text-4xl mb-2">✅</div>
-        <h2 className="text-xl font-bold text-white">บันทึกผลการวัดแล้ว</h2>
-        <p className="text-white/40 text-sm mt-1">ผลนี้ผ่าน homography และตัวอย่างที่นิ่ง 7 เฟรม</p>
+        <h2 className="text-xl font-bold text-white">ผลการวัด</h2>
+        <p className="text-white/40 text-sm mt-1">วัดจากภาพที่นิ่ง {FOOT_TRACK_TARGET_SAMPLES} ภาพ</p>
       </div>
 
       {/* Main result card */}
@@ -64,6 +75,8 @@ export function Step3Results({ measurement, onRemeasure }: Step3ResultsProps) {
           ส่งออก JSON
         </button>
       </div>
+
+      <ValidationPanel measurement={measurement} capture={capture} initialFootSide={footSide} />
 
       {/* Accuracy note */}
       <div className="rounded-xl bg-amber-500/8 border border-amber-500/15 p-3 text-center">

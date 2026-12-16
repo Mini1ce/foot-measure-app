@@ -7,9 +7,50 @@ import {
   LetterboxPlacement,
   Point,
 } from '@/types';
-import { measureFootGeometry } from '@/lib/calculations/footGeometry';
+import {
+  measureFootAgainstWall,
+  measureFootGeometry,
+  type CameraCenter,
+  type WallReference,
+} from '@/lib/calculations/footGeometry';
+import { transformPoint } from '@/lib/calculations/homography';
+import { refineToeEdge, type ToeEdgeRefinement } from '@/lib/opencv/toeEdgeRefiner';
 
 declare const cv: any;
+
+/**
+ * Shape gate for model masks. A top-down foot is elongated (length/width
+ * about 2.2-3.0) and nearly convex (solidity about 0.86-0.93). Faces, hair,
+ * pets, and objects the segmenter mistakes for skin are rounder or ragged
+ * (aspect 1.1-1.6, or solidity below about 0.78), so they are rejected
+ * before they can be drawn or tracked.
+ */
+export const MODEL_FOOT_MIN_ASPECT_RATIO = 1.75;
+// Clipped at the wall, the outline ends where the shin and ankle stand over
+// the heel; seen from above they are closer to the camera and look wider
+// than the foot, so the outline is stubbier. The width/length gates in the
+// wall measurement and the tracker still reject non-foot shapes.
+export const MODEL_FOOT_MIN_ASPECT_RATIO_AT_WALL = 1.45;
+export const MODEL_FOOT_MIN_SOLIDITY = 0.78;
+
+/**
+ * Heel-against-wall context: the wall line (from the card pushed against the
+ * same wall) and the estimated camera position for parallax correction.
+ */
+export interface WallMeasurementContext {
+  wall: WallReference;
+  camera: CameraCenter | null;
+  /**
+   * Camera frame (RGBA Mat) used to snap the model's toe outline to the
+   * image's own sub-pixel skin/floor edge. Omit to trust the mask as is.
+   */
+  edgeSource?: any;
+}
+
+/** A heel further than this from the wall line is not "against the wall". */
+export const WALL_HEEL_MAX_GAP_MM = 25;
+/** Fraction of the length next to the wall that the leg may hide. */
+export const WALL_HEEL_HIDDEN_FRACTION = 0.35;
 
 interface FootCandidate {
   contour: any;
@@ -235,6 +276,31 @@ function excludeCardBounds(
   }
 }
 
+/**
+ * Clear everything on the far side of the wall-floor line: the wall itself
+ * and the leg rising in front of it. The foot ends at the wall.
+ */
+function clipBeyondWall(
+  mask: any,
+  wall: WallReference,
+  roiX: number,
+  roiY: number
+): void {
+  const [a, b] = wall.imageLine;
+  const side = (x: number, y: number) => (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+  const interiorSide = Math.sign(side(wall.imageInterior.x, wall.imageInterior.y));
+  if (interiorSide === 0) return;
+  const data = mask.data as Uint8Array;
+  for (let y = 0; y < mask.rows; y++) {
+    for (let x = 0; x < mask.cols; x++) {
+      // Pixel centres; a pixel straddling the line is kept.
+      if (side(x + roiX, y + roiY) * interiorSide < -0.5 * Math.hypot(b.x - a.x, b.y - a.y)) {
+        data[y * mask.cols + x] = 0;
+      }
+    }
+  }
+}
+
 function orientedContourBounds(contour: any): { longSide: number; shortSide: number } | null {
   const coordinates = contour.data32S as Int32Array;
   const pointCount = Math.floor(coordinates.length / 2);
@@ -329,7 +395,32 @@ function scoreFootContour(contour: any, roiWidth: number, roiHeight: number): nu
   );
 }
 
-function findBestFootCandidate(mask: any, sourceBonus = 0): FootCandidate | null {
+function contourSolidity(contour: any): number {
+  const area = Math.abs(cv.contourArea(contour));
+  const hull = new cv.Mat();
+  try {
+    cv.convexHull(contour, hull, false, true);
+    const hullArea = Math.abs(cv.contourArea(hull));
+    return hullArea > 0 ? area / hullArea : 0;
+  } finally {
+    hull.delete();
+  }
+}
+
+/** True when a contour has the elongated, nearly convex outline of a foot. */
+function hasFootShape(contour: any, minAspectRatio = MODEL_FOOT_MIN_ASPECT_RATIO): boolean {
+  const bounds = orientedContourBounds(contour);
+  if (!bounds || bounds.shortSide <= 0) return false;
+  if (bounds.longSide / bounds.shortSide < minAspectRatio) return false;
+  return contourSolidity(contour) >= MODEL_FOOT_MIN_SOLIDITY;
+}
+
+function findBestFootCandidate(
+  mask: any,
+  sourceBonus = 0,
+  requireFootShape = false,
+  minAspectRatio = MODEL_FOOT_MIN_ASPECT_RATIO
+): FootCandidate | null {
   let contours: any = null;
   let hierarchy: any = null;
   let best: FootCandidate | null = null;
@@ -343,6 +434,7 @@ function findBestFootCandidate(mask: any, sourceBonus = 0): FootCandidate | null
       try {
         const baseScore = scoreFootContour(contour, mask.cols, mask.rows);
         if (baseScore === null) continue;
+        if (requireFootShape && !hasFootShape(contour, minAspectRatio)) continue;
         const score = clamp01(baseScore + sourceBonus);
         if (!best || score > best.score) {
           const clonedContour = contour.clone();
@@ -382,7 +474,9 @@ function measureFootContour(
   contour: any,
   roiX: number,
   roiY: number,
-  homography: HomographyTransform | null
+  homography: HomographyTransform | null,
+  wallContext: WallMeasurementContext | null = null,
+  imagePxPerModelPx: number | null = null
 ): FootContourResult {
   const allPoints: Point[] = [];
   for (let i = 0; i < contour.rows; i++) {
@@ -391,13 +485,60 @@ function measureFootContour(
       y: contour.data32S[i * 2 + 1] + roiY,
     });
   }
+  const heelGapMm =
+    homography && wallContext ? heelGapToWall(allPoints, homography, wallContext.wall) : null;
+  if (heelGapMm !== null) {
+    let points = allPoints;
+    let toeRefinement: ToeEdgeRefinement | undefined;
+    if (wallContext!.edgeSource && imagePxPerModelPx) {
+      const refined = refineToeEdge(wallContext!.edgeSource, allPoints, homography!, wallContext!.wall, {
+        imagePxPerModelPx,
+      });
+      points = refined.points;
+      toeRefinement = refined.refinement;
+    }
+    const measured = measureFootAgainstWall(points, homography!, wallContext!.wall, wallContext!.camera);
+    if (!measured.detected) return measured;
+    return toeRefinement ? { ...measured, heelGapMm, toeRefinement } : { ...measured, heelGapMm };
+  }
   return measureFootGeometry(allPoints, homography);
+}
+
+/**
+ * Distance (mm) from the wall line to the nearest visible outline point when
+ * the heel plausibly touches the wall, or null when the foot is clearly away
+ * from it (then it is measured as a free-standing outline).
+ */
+function heelGapToWall(
+  points: Point[],
+  homography: HomographyTransform,
+  wall: WallReference
+): number | null {
+  const origin = wall.planeLine[0];
+  let nearest = Number.POSITIVE_INFINITY;
+  let farthest = Number.NEGATIVE_INFINITY;
+  for (const point of points) {
+    const plane = transformPoint(homography, point);
+    if (!plane) return null;
+    const fromWall =
+      (plane.x - origin.x) * wall.planeNormal.x + (plane.y - origin.y) * wall.planeNormal.y;
+    nearest = Math.min(nearest, fromWall);
+    farthest = Math.max(farthest, fromWall);
+  }
+  // Seen from above, the leg can hide the heel and ankle (up to about a
+  // third of the foot) when the segmenter leaves the leg out, so the visible
+  // outline may stop well short of the wall even with the heel touching it.
+  // The caller decides whether a gap this large still counts as a visible
+  // heel (HEEL_VISIBLE_MAX_GAP_MM); here it only selects the wall method.
+  return nearest <= Math.max(WALL_HEEL_MAX_GAP_MM, farthest * WALL_HEEL_HIDDEN_FRACTION)
+    ? Math.max(0, nearest)
+    : null;
 }
 
 /**
  * Detect a foot inside an ROI. Skin segmentation is only one signal; adaptive
  * surface separation and intensity masks provide the main fallback for an
- * isolated top-down foot, where MediaPipe Pose commonly has no landmarks.
+ * isolated top-down foot when the FootNet model is unavailable.
  */
 export function detectFootContour(
   src: any,
@@ -405,7 +546,8 @@ export function detectFootContour(
   frameWidth: number,
   frameHeight: number,
   cardCorners: Point[] | null = null,
-  homography: HomographyTransform | null = null
+  homography: HomographyTransform | null = null,
+  wallContext: WallMeasurementContext | null = null
 ): FootContourResult {
   const roiX = clamp(Math.floor(roi.x), 0, frameWidth);
   const roiY = clamp(Math.floor(roi.y), 0, frameHeight);
@@ -442,6 +584,7 @@ export function detectFootContour(
 
       for (const mask of [combined, foreground, skin]) {
         excludeCardBounds(mask, cardCorners, roiX, roiY);
+        if (wallContext) clipBeyondWall(mask, wallContext.wall, roiX, roiY);
       }
       best = keepBetterCandidate(best, findBestFootCandidate(combined, 0.08));
       best = keepBetterCandidate(best, findBestFootCandidate(foreground, 0.04));
@@ -477,6 +620,10 @@ export function detectFootContour(
         inverse = cleanMask(inverseRaw);
         excludeCardBounds(binary, cardCorners, roiX, roiY);
         excludeCardBounds(inverse, cardCorners, roiX, roiY);
+        if (wallContext) {
+          clipBeyondWall(binary, wallContext.wall, roiX, roiY);
+          clipBeyondWall(inverse, wallContext.wall, roiX, roiY);
+        }
         best = keepBetterCandidate(best, findBestFootCandidate(binary));
         best = keepBetterCandidate(best, findBestFootCandidate(inverse));
       } finally {
@@ -493,7 +640,7 @@ export function detectFootContour(
       return emptyFootResult();
     }
 
-    return measureFootContour(best.contour, roiX, roiY, homography);
+    return measureFootContour(best.contour, roiX, roiY, homography, wallContext);
   } finally {
     best?.contour.delete();
     roiView?.delete();
@@ -514,7 +661,8 @@ export function detectFootContourFromModelMask(
   frameHeight: number,
   threshold: number,
   cardCorners: Point[] | null = null,
-  homography: HomographyTransform | null = null
+  homography: HomographyTransform | null = null,
+  wallContext: WallMeasurementContext | null = null
 ): FootContourResult {
   if (
     segmentation.width <= 0 ||
@@ -549,22 +697,23 @@ export function detectFootContourFromModelMask(
     1,
     segmentation.height - contentY
   );
-  const binaryData = new Uint8Array(segmentation.data.length);
-  for (let index = 0; index < segmentation.data.length; index++) {
-    binaryData[index] = segmentation.data[index] >= threshold ? 255 : 0;
-  }
-
   let modelMask: any = null;
   let contentView: any = null;
   let resized: any = null;
+  let binaryFloat: any = null;
+  let binary: any = null;
   let cleaned: any = null;
   let best: FootCandidate | null = null;
   try {
+    // Upsample the probabilities, then threshold. Thresholding at model
+    // resolution first and resizing with nearest-neighbour snaps every edge to
+    // the 384-pixel grid (about 1.5-2 mm per mask pixel on a phone frame);
+    // bilinear probabilities place the 0.5 crossing between mask pixels.
     modelMask = cv.matFromArray(
       segmentation.height,
       segmentation.width,
-      cv.CV_8UC1,
-      binaryData
+      cv.CV_32FC1,
+      segmentation.data
     );
     contentView = modelMask.roi(
       new cv.Rect(contentX, contentY, contentWidth, contentHeight)
@@ -576,16 +725,30 @@ export function detectFootContourFromModelMask(
       new cv.Size(roiWidth, roiHeight),
       0,
       0,
-      cv.INTER_NEAREST
+      cv.INTER_LINEAR
     );
-    cleaned = cleanMask(resized);
+    binaryFloat = new cv.Mat();
+    // Pixels exactly at the threshold count as foot, as before.
+    cv.threshold(resized, binaryFloat, threshold - 1e-6, 255, cv.THRESH_BINARY);
+    binary = new cv.Mat();
+    binaryFloat.convertTo(binary, cv.CV_8U);
+    cleaned = cleanMask(binary);
     excludeCardBounds(cleaned, cardCorners, roiX, roiY);
-    best = findBestFootCandidate(cleaned, 0.16);
+    if (wallContext) clipBeyondWall(cleaned, wallContext.wall, roiX, roiY);
+    best = findBestFootCandidate(
+      cleaned,
+      0.16,
+      true,
+      wallContext ? MODEL_FOOT_MIN_ASPECT_RATIO_AT_WALL : MODEL_FOOT_MIN_ASPECT_RATIO
+    );
     if (!best || best.score < 0.42) return emptyFootResult();
-    return measureFootContour(best.contour, roiX, roiY, homography);
+    const imagePxPerModelPx = Math.max(roiWidth / contentWidth, roiHeight / contentHeight);
+    return measureFootContour(best.contour, roiX, roiY, homography, wallContext, imagePxPerModelPx);
   } finally {
     best?.contour.delete();
     cleaned?.delete();
+    binary?.delete();
+    binaryFloat?.delete();
     resized?.delete();
     contentView?.delete();
     modelMask?.delete();

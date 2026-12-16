@@ -27,9 +27,20 @@ export interface DisplayGuideRects {
  * Normalized display-space guides. The card height is derived from display
  * pixels so its visible outline always keeps the physical ID-1 aspect ratio.
  */
+/** Mirror a normalized display rect left↔right. */
+function mirrorRect<T extends { x: number; width: number }>(rect: T): T {
+  return { ...rect, x: 1 - rect.x - rect.width };
+}
+
+/**
+ * Guides in normalized display space. The default layout (foot left, card
+ * right) suits a left foot, the card on its big-toe side; `mirrored` puts
+ * the foot on the right and the card on the left, for a right foot.
+ */
 export function calculateDisplayGuideRects(
   displayWidth: number,
-  displayHeight: number
+  displayHeight: number,
+  mirrored = false
 ): DisplayGuideRects | null {
   if (
     !Number.isFinite(displayWidth) ||
@@ -44,7 +55,7 @@ export function calculateDisplayGuideRects(
   const portraitWidth = cardWidth / CARD_ASPECT_RATIO;
   const squareY = 1 - CARD_GUIDE_LAYOUT.bottom - squareHeight;
   if (squareHeight <= 0 || squareY < 0) return null;
-  return {
+  const rects: DisplayGuideRects = {
     foot: { ...FOOT_GUIDE_RECT },
     card: {
       x: CARD_GUIDE_LAYOUT.x,
@@ -64,6 +75,13 @@ export function calculateDisplayGuideRects(
       width: portraitWidth,
       height: squareHeight,
     },
+  };
+  if (!mirrored) return rects;
+  return {
+    foot: mirrorRect(rects.foot),
+    card: mirrorRect(rects.card),
+    cardLandscape: mirrorRect(rects.cardLandscape),
+    cardPortrait: mirrorRect(rects.cardPortrait),
   };
 }
 

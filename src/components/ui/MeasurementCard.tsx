@@ -1,6 +1,6 @@
 'use client';
 
-import { MeasurementResult } from '@/types';
+import type { MeasurementResult, ShoeSizeOption } from '@/types';
 import { Ruler, ArrowLeftRight, Footprints, RefreshCcw } from 'lucide-react';
 
 interface MeasurementCardProps {
@@ -9,13 +9,37 @@ interface MeasurementCardProps {
 }
 
 const FIT_LABELS = {
-  exact: { text: 'Perfect Fit', color: 'text-emerald-400' },
-  'half-size-up': { text: 'Go Half Size Up', color: 'text-yellow-400' },
-  'half-size-down': { text: 'Go Half Size Down', color: 'text-blue-400' },
+  exact: { text: 'ไซซ์ชัดเจน', color: 'text-emerald-400' },
+  'between-sizes': { text: 'อยู่ระหว่าง 2 ไซซ์', color: 'text-yellow-400' },
 };
+
+type SizeColumns = Pick<ShoeSizeOption, 'eu' | 'usMen' | 'usWomen' | 'uk'>;
+
+function SizeGrid({ size, muted = false }: { size: SizeColumns; muted?: boolean }) {
+  return (
+    <div className={`grid grid-cols-4 gap-2 ${muted ? 'opacity-70' : ''}`}>
+      {[
+        { label: 'EU', value: size.eu, color: 'bg-violet-600/30 text-violet-300' },
+        { label: 'US♂', value: size.usMen, color: 'bg-blue-600/30 text-blue-300' },
+        { label: 'US♀', value: size.usWomen, color: 'bg-pink-600/30 text-pink-300' },
+        { label: 'UK', value: size.uk, color: 'bg-amber-600/30 text-amber-300' },
+      ].map(({ label, value, color }) => (
+        <div key={label} className={`rounded-xl p-2 text-center ${color}`}>
+          <div className="text-[10px] font-medium opacity-70 mb-0.5">{label}</div>
+          <div className="text-lg font-bold">{value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function MeasurementCard({ result, onRemeasure }: MeasurementCardProps) {
   const fit = result.shoeSize ? FIT_LABELS[result.shoeSize.fit] : null;
+  const lengthMm = result.footLengthMm ?? result.footLengthCm * 10;
+  const widthMm = result.footWidthMm ?? result.footWidthCm * 10;
+  const uncertainty = result.lengthUncertaintyMm;
+  const alternative = result.shoeSize?.alternative ?? null;
+  const alternativeIsLarger = !!alternative && !!result.shoeSize && alternative.lengthMm > result.shoeSize.lengthMm;
 
   return (
     <div className="w-full space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -30,7 +54,10 @@ export function MeasurementCard({ result, onRemeasure }: MeasurementCardProps) {
             {result.footLengthCm}
             <span className="text-lg font-normal text-white/50 ml-1">cm</span>
           </div>
-          <div className="text-xs text-white/40 mt-1">{(result.footLengthCm * 10).toFixed(0)} mm</div>
+          <div className="text-xs text-white/40 mt-1">
+            {lengthMm.toFixed(0)} mm
+            {uncertainty !== undefined && ` · ±${(uncertainty * 2).toFixed(1)} mm`}
+          </div>
         </div>
 
         <div className="bg-gradient-to-br from-emerald-600/30 to-teal-600/20 rounded-2xl p-4 border border-emerald-500/20">
@@ -42,7 +69,7 @@ export function MeasurementCard({ result, onRemeasure }: MeasurementCardProps) {
             {result.footWidthCm}
             <span className="text-lg font-normal text-white/50 ml-1">cm</span>
           </div>
-          <div className="text-xs text-white/40 mt-1">{(result.footWidthCm * 10).toFixed(0)} mm</div>
+          <div className="text-xs text-white/40 mt-1">{widthMm.toFixed(0)} mm</div>
         </div>
       </div>
 
@@ -56,19 +83,22 @@ export function MeasurementCard({ result, onRemeasure }: MeasurementCardProps) {
           </span>
         </div>
 
-        <div className="grid grid-cols-4 gap-2">
-          {[
-            { label: 'EU', value: result.shoeSize.eu, color: 'bg-violet-600/30 text-violet-300' },
-            { label: 'US♂', value: result.shoeSize.usMen, color: 'bg-blue-600/30 text-blue-300' },
-            { label: 'US♀', value: result.shoeSize.usWomen, color: 'bg-pink-600/30 text-pink-300' },
-            { label: 'UK', value: result.shoeSize.uk, color: 'bg-amber-600/30 text-amber-300' },
-          ].map(({ label, value, color }) => (
-            <div key={label} className={`rounded-xl p-2 text-center ${color}`}>
-              <div className="text-[10px] font-medium opacity-70 mb-0.5">{label}</div>
-              <div className="text-lg font-bold">{value}</div>
-            </div>
-          ))}
-        </div>
+        <SizeGrid size={result.shoeSize} />
+        <p className="mt-2 text-[11px] leading-relaxed text-white/45">
+          ไซซ์ที่รองรับเท้ายาว {result.shoeSize.lengthMm} mm
+        </p>
+
+        {alternative && (
+          <div className="mt-3 rounded-xl border border-yellow-500/20 bg-yellow-500/5 p-3">
+            <p className="mb-2 text-xs leading-relaxed text-yellow-100/80">
+              ความยาวเท้าอยู่ใกล้รอยต่อไซซ์ จึงอาจใส่ไซซ์นี้ได้ด้วย
+              {alternativeIsLarger
+                ? ' ถ้าเท้ากว้าง ใส่ถุงเท้าหนา หรือรองเท้าทรงแคบ ให้เลือกไซซ์ใหญ่กว่า'
+                : ' ถ้ารองเท้ารุ่นนี้ใส่หลวม ให้ลองไซซ์เล็กกว่า'}
+            </p>
+            <SizeGrid size={alternative} muted />
+          </div>
+        )}
       </div>}
 
       {result.warnings.length > 0 && (

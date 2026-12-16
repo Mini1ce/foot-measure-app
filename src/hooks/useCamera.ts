@@ -58,64 +58,75 @@ export function useCamera() {
         );
       }
 
-      const attempts: MediaStreamConstraints[] = [
-        {
-          video: {
-            facingMode: { exact: mode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        },
-        {
-          video: {
-            facingMode: { ideal: mode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        },
+      const constraintsFor = (width: number, height: number): MediaStreamConstraints[] => [
+        { video: { facingMode: { exact: mode }, width: { ideal: width }, height: { ideal: height } }, audio: false },
+        { video: { facingMode: { ideal: mode }, width: { ideal: width }, height: { ideal: height } }, audio: false },
         { video: true, audio: false },
       ];
-
-      let lastError: unknown = null;
-      for (const constraints of attempts) {
-        try {
-          acquiredStream = await navigator.mediaDevices.getUserMedia(constraints);
-          break;
-        } catch (attemptError) {
-          lastError = attemptError;
-          const errorName = attemptError && typeof attemptError === 'object' && 'name' in attemptError
-            ? String(attemptError.name)
-            : '';
-          if (errorName === 'NotAllowedError' || errorName === 'SecurityError') break;
+      const acquire = async (attempts: MediaStreamConstraints[]): Promise<MediaStream> => {
+        let lastError: unknown = null;
+        for (const constraints of attempts) {
+          try {
+            return await navigator.mediaDevices.getUserMedia(constraints);
+          } catch (attemptError) {
+            lastError = attemptError;
+            const errorName = attemptError && typeof attemptError === 'object' && 'name' in attemptError
+              ? String(attemptError.name)
+              : '';
+            if (errorName === 'NotAllowedError' || errorName === 'SecurityError') break;
+          }
         }
-      }
-      if (!acquiredStream) throw lastError ?? new Error('Camera unavailable');
+        throw lastError ?? new Error('Camera unavailable');
+      };
 
-      if (!mountedRef.current || requestToken !== requestTokenRef.current) {
-        stopMediaStream(acquiredStream);
-        return;
-      }
-      const video = videoRef.current;
-      if (!video) {
-        throw new CameraSetupError('playback-failed', 'ไม่พบพื้นที่แสดงภาพจากกล้อง');
-      }
+      // 1080p sharpens the card; slow phones may not start it in time, so a
+      // stalled 1080p stream is retried once at 720p before giving up.
+      const resolutions: Array<[number, number]> = [[1920, 1080], [1280, 720]];
+      for (let attempt = 0; attempt < resolutions.length; attempt++) {
+        const [width, height] = resolutions[attempt];
+        acquiredStream = await acquire(constraintsFor(width, height));
 
-      streamRef.current = acquiredStream;
-      video.srcObject = acquiredStream;
-      video.setAttribute('playsinline', 'true');
-      await waitForLoadedMetadata(video);
-      if (!mountedRef.current || requestToken !== requestTokenRef.current) {
-        stopMediaStream(acquiredStream);
-        if (streamRef.current === acquiredStream) streamRef.current = null;
-        if (video.srcObject === acquiredStream) video.srcObject = null;
-        return;
+        if (!mountedRef.current || requestToken !== requestTokenRef.current) {
+          stopMediaStream(acquiredStream);
+          return;
+        }
+        const video = videoRef.current;
+        if (!video) {
+          throw new CameraSetupError('playback-failed', 'ไม่พบพื้นที่แสดงภาพจากกล้อง');
+        }
+
+        streamRef.current = acquiredStream;
+        video.srcObject = acquiredStream;
+        video.setAttribute('playsinline', 'true');
+        video.muted = true;
+        // Start playback right away: some Android browsers hold back the
+        // frame size until the element is playing.
+        const playing = video.play().catch(() => undefined);
+        try {
+          await waitForLoadedMetadata(video, attempt === 0 ? 6000 : 8000);
+        } catch (metadataError) {
+          const timedOut = metadataError instanceof CameraSetupError && metadataError.code === 'metadata-timeout';
+          if (!timedOut || attempt === resolutions.length - 1) throw metadataError;
+          stopMediaStream(acquiredStream);
+          if (streamRef.current === acquiredStream) streamRef.current = null;
+          if (video.srcObject === acquiredStream) video.srcObject = null;
+          acquiredStream = null;
+          continue;
+        }
+        if (!mountedRef.current || requestToken !== requestTokenRef.current) {
+          stopMediaStream(acquiredStream);
+          if (streamRef.current === acquiredStream) streamRef.current = null;
+          if (video.srcObject === acquiredStream) video.srcObject = null;
+          return;
+        }
+        await playing;
+        await video.play();
+        if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+          throw new CameraSetupError('metadata-timeout', 'กล้องยังไม่ส่งขนาดภาพที่ใช้งานได้');
+        }
+        break;
       }
-      await video.play();
-      if (video.videoWidth <= 0 || video.videoHeight <= 0) {
-        throw new CameraSetupError('metadata-timeout', 'กล้องยังไม่ส่งขนาดภาพที่ใช้งานได้');
-      }
+      if (!acquiredStream) throw new CameraSetupError('metadata-timeout', 'กล้องตอบสนองช้าเกินไป');
 
       const videoTrack = acquiredStream.getVideoTracks()[0];
       const actualFacing = videoTrack?.getSettings().facingMode;

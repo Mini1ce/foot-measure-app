@@ -11,13 +11,21 @@ or verify identity.
 2. Find a convex ID-1-shaped quadrilateral inside the card guide.
 3. Validate aspect ratio, corners, edge support, perspective, size, and
    continuity across frames.
-4. Build an image-to-millimetre homography from the four ordered card corners.
+4. Build an image-to-millimetre homography from the four ordered card corners,
+   then re-fit it as a pinhole-camera pose (nominal focal length, principal
+   point at the image centre) so sub-pixel corner noise cannot bend its
+   perspective terms when extrapolated from the card to the toes.
 5. Segment one foot with the bundled FootNet MediaPipe model. If that model is
    unavailable, retain the OpenCV contour fallback.
-6. Transform the contour to the calibrated plane. Measure length on the
-   heel-to-toe axis and estimate width from robust cross-sections perpendicular
-   to that axis, excluding the heel and toe extremes.
-7. Accept at least seven compatible frames, reject camera/scale/orientation/
+6. Heel against the wall: the card's wall-side edge gives the wall line. The
+   mask beyond it (wall, leg) is cleared, length is the toe tip's distance
+   from that line, and width is a robust cross-section in the 32-82% region.
+   Both are corrected for parallax (toe tip about 11 mm, ball edges about
+   18 mm above the floor) using the camera position recovered from the card.
+   The leg often hides the heel from above, so the heel itself is never used.
+   With open floor behind the card (no wall) the frame is refused: the
+   shin hides the heel's end, which then reads 4-17 mm short.
+7. Accept five compatible frames, reject camera/scale/orientation/
    contour jumps, and report medians with a quality status.
 
 The old pixels-per-millimetre (PPM) path remains as a low-confidence preview
@@ -41,21 +49,54 @@ Production verification:
 npm run lint
 npx tsc --noEmit --incremental false
 npm run test:detection
+npm run test:accuracy
 npm run build
 npm run start
 ```
 
 `test:detection` covers synthetic perspective/portrait/landscape cards,
+sub-pixel card-corner accuracy, sub-pixel model-mask upsampling,
 non-card rectangles, rotated feet, widest-point geometry, invalid homography,
 tracking resets, object-cover mapping, processing backpressure, and resource
 cleanup. These fixtures are deterministic engineering checks, not evidence of
 physical accuracy on real feet or phones.
 
+`test:accuracy` (scripts/accuracy-sim.cjs, a few minutes) ray-traces a 3D
+foot with a leg, a wall, tiles, and a card through a pinhole camera, runs the
+same per-frame pipeline as the app (src/lib/pipeline/analyzeFrame.ts), and
+checks length within 3 mm and width within 4 mm across foot sizes, phone tilt,
+height, offset, focal length, card style, sensor noise, and a mask with or
+without the leg. `--only=<name>`, `--verbose`, and `--dump=<dir>` help debugging.
+
+## Real-world accuracy (validation)
+
+Simulation cannot prove accuracy on real feet. The app has an on-device
+validation mode:
+
+1. Measure a foot, then on the result screen open "ทดสอบความแม่นยำ" and enter
+   the hand-measured length (heel against a wall, book at the longest toe,
+   ruler from wall to book; or a Brannock device). Records stay in IndexedDB.
+2. `/validation` shows the share within ±2.5 mm (half a shoe size), the
+   EU-size match rate, bias, and the lower 95% confidence bound. Proving 95%
+   needs roughly 75+ measurements that all pass, across people, floors, and
+   phones.
+3. "ส่งออกพร้อมภาพ" exports frames (PNG), ROIs, and true lengths.
+   `node scripts/evaluate-validation.cjs <export.json>` reports the phone's
+   accuracy; with `--masks=<dir>` from `python ml/validation_masks.py` it
+   re-runs the app pipeline with each candidate segmentation model and ranks
+   them by millimetre error. The SynFoot negatives Colab notebook (v4) writes
+   those masks automatically when the export is in Drive.
+
 ## Capture requirements
 
-- Put a standard ID-1 reference card flat on the same surface as the bare foot.
-- Hold the phone above and roughly parallel to that surface.
-- Keep the whole foot and card inside their guides with even lighting.
+- Stand with the bare heel touching a wall (or a cabinet side square to the
+  floor).
+- Put a standard ID-1 reference card flat on the floor beside the foot with
+  one long edge against the same wall.
+- Hold the phone above and roughly parallel to the floor, with the wall on the
+  guides' bottom line.
+- Keep the toes, both sides of the foot, and the card inside their guides with
+  even lighting.
 - Keep the phone, foot, and card still while seven accepted samples are
   collected.
 - Save is enabled only when the card, foot, homography, tracking, and final

@@ -1,11 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type {
-  ImageSegmenter,
-  PoseLandmarker,
-  PoseLandmarkerResult,
-} from '@mediapipe/tasks-vision';
+import type { ImageSegmenter } from '@mediapipe/tasks-vision';
 import type { FootSegmentationMask } from '@/types';
 import {
   FOOT_SEGMENTER_MODEL_PATH,
@@ -13,14 +9,9 @@ import {
 } from '@/constants';
 import { copyFootMaskAndClose } from '@/lib/mediapipe/segmenterResult';
 
-const POSE_MODEL_PATH =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-
 export function useMediaPipe() {
-  const [poseReady, setPoseReady] = useState(false);
   const [footSegmenterReady, setFootSegmenterReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const poseRef = useRef<PoseLandmarker | null>(null);
   const footSegmenterRef = useRef<ImageSegmenter | null>(null);
   const segmentFailureCountRef = useRef(0);
 
@@ -29,11 +20,7 @@ export function useMediaPipe() {
 
     async function initMediaPipe() {
       try {
-        const {
-          FilesetResolver,
-          ImageSegmenter,
-          PoseLandmarker,
-        } = await import('@mediapipe/tasks-vision');
+        const { FilesetResolver, ImageSegmenter } = await import('@mediapipe/tasks-vision');
         const vision = await FilesetResolver.forVisionTasks(FOOT_SEGMENTER_WASM_PATH);
 
         const createFootSegmenter = async (delegate: 'GPU' | 'CPU') =>
@@ -74,37 +61,6 @@ export function useMediaPipe() {
           }
         }
 
-        const createPose = async (delegate: 'GPU' | 'CPU') =>
-          PoseLandmarker.createFromOptions(vision, {
-            baseOptions: { modelAssetPath: POSE_MODEL_PATH, delegate },
-            runningMode: 'VIDEO',
-            numPoses: 1,
-            minPoseDetectionConfidence: 0.5,
-            minPosePresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
-          });
-
-        try {
-          const pose = await createPose('GPU');
-          if (mounted) {
-            poseRef.current = pose;
-            setPoseReady(true);
-          } else {
-            pose.close();
-          }
-        } catch {
-          try {
-            const pose = await createPose('CPU');
-            if (mounted) {
-              poseRef.current = pose;
-              setPoseReady(true);
-            } else {
-              pose.close();
-            }
-          } catch {
-            // Pose is optional because the guide-aligned ROI works without it.
-          }
-        }
       } catch (initializationError: unknown) {
         if (mounted) {
           const message = initializationError instanceof Error
@@ -119,24 +75,10 @@ export function useMediaPipe() {
 
     return () => {
       mounted = false;
-      poseRef.current?.close();
       footSegmenterRef.current?.close();
-      poseRef.current = null;
       footSegmenterRef.current = null;
     };
   }, []);
-
-  const detectPose = useCallback(
-    (video: HTMLVideoElement, timestamp: number): PoseLandmarkerResult | null => {
-      if (!poseRef.current || !poseReady) return null;
-      try {
-        return poseRef.current.detectForVideo(video, timestamp);
-      } catch {
-        return null;
-      }
-    },
-    [poseReady]
-  );
 
   const segmentFoot = useCallback(
     (image: HTMLCanvasElement, timestamp: number): FootSegmentationMask | null => {
@@ -161,11 +103,9 @@ export function useMediaPipe() {
   );
 
   return {
-    isReady: footSegmenterReady || poseReady,
-    poseReady,
+    isReady: footSegmenterReady,
     footSegmenterReady,
     error,
-    detectPose,
     segmentFoot,
   };
 }
