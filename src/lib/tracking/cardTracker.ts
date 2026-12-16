@@ -1,6 +1,7 @@
 import {
   CARD_TRACK_MAX_ANGLE_SHIFT_RAD,
   CARD_TRACK_MAX_CENTER_SHIFT_RATIO,
+  CARD_TRACK_MAX_MOVE_RATIO,
   CARD_TRACK_MAX_GAP_MS,
   CARD_TRACK_MAX_MISSES,
   CARD_TRACK_MAX_SCALE_SHIFT,
@@ -84,9 +85,14 @@ function difference(first: CardTrackSample, second: CardTrackSample): {
   const scaleBase = Math.max(1e-9, (first.scale + second.scale) / 2);
   const scale = Math.abs(second.scale - first.scale) / scaleBase;
   const angle = angleDistance(first.angle, second.angle);
+  // Shape agreement: corners compared after removing the card's movement in
+  // the picture. A hand drifts between frames (a second apart on a slow
+  // phone), which moves the whole card; a wrong outline changes its shape.
+  const shiftX = second.center.x - first.center.x;
+  const shiftY = second.center.y - first.center.y;
   const squaredCornerError = first.corners.reduce((sum, point, index) => {
     const other = second.corners[index];
-    return sum + (point.x - other.x) ** 2 + (point.y - other.y) ** 2;
+    return sum + (point.x + shiftX - other.x) ** 2 + (point.y + shiftY - other.y) ** 2;
   }, 0);
   return { center, scale, angle, cornerRms: Math.sqrt(squaredCornerError / 4) };
 }
@@ -98,7 +104,7 @@ function compatible(first: CardTrackSample, second: CardTrackSample): boolean {
   ) return false;
   const delta = difference(first, second);
   return (
-    delta.center <= CARD_TRACK_MAX_CENTER_SHIFT_RATIO &&
+    delta.center <= CARD_TRACK_MAX_MOVE_RATIO &&
     delta.cornerRms <= CARD_TRACK_MAX_CENTER_SHIFT_RATIO &&
     delta.scale <= CARD_TRACK_MAX_SCALE_SHIFT &&
     delta.angle <= CARD_TRACK_MAX_ANGLE_SHIFT_RAD
