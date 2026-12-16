@@ -1,5 +1,6 @@
 import type { FootContourResult, HomographyTransform, Point } from '@/types';
 import { invertHomography, transformPoint } from './homography';
+import { clamp01, distance, median } from '@/lib/math';
 
 interface ProjectedPoint {
   image: Point;
@@ -16,19 +17,6 @@ interface WidthSlice {
   maximumMinor: number;
 }
 
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0
-    ? (sorted[middle - 1] + sorted[middle]) / 2
-    : sorted[middle];
-}
-
 function percentile(values: number[], amount: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -38,10 +26,6 @@ function percentile(values: number[], amount: number): number {
   if (lower === upper) return sorted[lower];
   const weight = position - lower;
   return sorted[lower] * (1 - weight) + sorted[upper] * weight;
-}
-
-function distance(first: Point, second: Point): number {
-  return Math.hypot(second.x - first.x, second.y - first.y);
 }
 
 function emptyResult(): FootContourResult {

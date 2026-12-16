@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped CDN runtime. */
+/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped global runtime. */
 import { CardDetectionResult, CardIssue, FootROI, Point, QualityStatus } from '@/types';
 import {
   CARD_ASPECT_RATIO,
@@ -13,6 +13,7 @@ import {
   CARD_WIDTH_MM,
 } from '@/constants';
 import { createCardHomography } from '@/lib/calculations/homography';
+import { clamp01 } from '@/lib/math';
 
 declare const cv: any;
 
@@ -90,10 +91,6 @@ const EMPTY_RESULT: CardDetectionResult = {
   perspectiveScore: 0,
   areaRatio: 0,
 };
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
 
 /**
  * Order a convex quad clockwise as [top-left, top-right, bottom-right,

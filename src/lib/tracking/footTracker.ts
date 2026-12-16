@@ -23,6 +23,7 @@ import {
   transformPoint,
 } from '@/lib/calculations/homography';
 import { combineLengthUncertainty } from '@/lib/calculations/dimensions';
+import { axisAngleDistance, clamp01, median, normalizeHalfTurn } from '@/lib/math';
 
 export interface StabilizedFootMeasurement {
   lengthMm: number;
@@ -128,19 +129,6 @@ export function cardTrackingReference(corners: Point[] | null): FootTrackingRefe
   return { center, angleRad: Math.atan2(longAxis.y, longAxis.x) };
 }
 
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0
-    ? (sorted[middle - 1] + sorted[middle]) / 2
-    : sorted[middle];
-}
-
 /** Range after dropping one extreme from each end of a seven-sample window. */
 function trimmedRange(values: number[]): number {
   if (values.length < 2) return 0;
@@ -174,17 +162,6 @@ function contourCenter(result: FootContourResult): Point | null {
     x: (Math.min(...xs) + Math.max(...xs)) / 2,
     y: (Math.min(...ys) + Math.max(...ys)) / 2,
   };
-}
-
-function normalizeHalfTurn(angle: number): number {
-  let normalized = angle;
-  while (normalized >= Math.PI / 2) normalized -= Math.PI;
-  while (normalized < -Math.PI / 2) normalized += Math.PI;
-  return normalized;
-}
-
-function orientationDistance(first: number, second: number): number {
-  return Math.abs(normalizeHalfTurn(first - second));
 }
 
 function meanOrientation(angles: number[]): number {
@@ -359,7 +336,7 @@ function compatibleWithWindow(sample: FootTrackSample, samples: FootTrackSample[
       sample.relativeCenterMm.x - medianCenterX,
       sample.relativeCenterMm.y - medianCenterY
     );
-  const angleDelta = orientationDistance(sample.orientationRad, referenceOrientation);
+  const angleDelta = axisAngleDistance(sample.orientationRad, referenceOrientation);
   const representativeSignature = samples[Math.floor(samples.length / 2)].shapeSignature;
   const shapeDelta = signatureDistance(sample.shapeSignature, representativeSignature);
 
@@ -383,7 +360,7 @@ function compatiblePair(first: FootTrackSample, second: FootTrackSample): boolea
       first.relativeCenterMm.x - second.relativeCenterMm.x,
       first.relativeCenterMm.y - second.relativeCenterMm.y
     ) <= 35 &&
-    orientationDistance(first.orientationRad, second.orientationRad) <= (25 * Math.PI) / 180 &&
+    axisAngleDistance(first.orientationRad, second.orientationRad) <= (25 * Math.PI) / 180 &&
     signatureDistance(first.shapeSignature, second.shapeSignature) <= 0.055 &&
     first.calibrationMode === second.calibrationMode
   );
@@ -434,7 +411,7 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
   const centerIndex = Math.max(0, centerDistances.length - (centerDistances.length >= 5 ? 2 : 1));
   const centerSpread = centerDistances[centerIndex];
   const orientationDistances = samples
-    .map((sample) => orientationDistance(sample.orientationRad, referenceOrientation))
+    .map((sample) => axisAngleDistance(sample.orientationRad, referenceOrientation))
     .sort((a, b) => a - b);
   const orientationSpread = orientationDistances[centerIndex];
   const ppmSpread = trimmedRelativeRange(
@@ -478,7 +455,7 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
         sample.relativeCenterMm.y - medianCenterY
       ) /
         35 +
-      orientationDistance(sample.orientationRad, referenceOrientation) /
+      axisAngleDistance(sample.orientationRad, referenceOrientation) /
         ((25 * Math.PI) / 180);
     const bestScore =
       Math.abs(best.lengthMm - medianLengthMm) / medianLengthMm +
@@ -488,7 +465,7 @@ function summarize(samples: FootTrackSample[]): TrackSummary {
         best.relativeCenterMm.y - medianCenterY
       ) /
         35 +
-      orientationDistance(best.orientationRad, referenceOrientation) /
+      axisAngleDistance(best.orientationRad, referenceOrientation) /
         ((25 * Math.PI) / 180);
     return score < bestScore ? sample : best;
   });

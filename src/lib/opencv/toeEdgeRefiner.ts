@@ -2,6 +2,7 @@
 import type { HomographyTransform, Point } from '@/types';
 import { invertHomography, transformPoint } from '@/lib/calculations/homography';
 import type { WallReference } from '@/lib/calculations/footGeometry';
+import { median } from '@/lib/math';
 
 declare const cv: any;
 
@@ -30,12 +31,6 @@ const MIN_ACCEPTED_PROFILES = 5;
 const MIN_ACCEPTED_FRACTION = 0.5;
 const MAX_SHIFT_MAD_PX = 1.2;
 const PROFILE_STEP_PX = 0.25;
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
-}
 
 function bilinear(data: Uint8Array, width: number, height: number, x: number, y: number): number | null {
   if (x < 0 || y < 0 || x > width - 1 || y > height - 1) return null;

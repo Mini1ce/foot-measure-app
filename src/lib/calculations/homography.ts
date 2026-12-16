@@ -1,5 +1,6 @@
 import { CARD_HEIGHT_MM, CARD_WIDTH_MM } from '@/constants';
 import type { HomographyTransform, Point } from '@/types';
+import { distance } from '@/lib/math';
 
 const MATRIX_SIZE = 8;
 const EPSILON = 1e-9;
@@ -11,10 +12,6 @@ function polygonArea(points: Point[]): number {
     twiceArea += points[index].x * next.y - next.x * points[index].y;
   }
   return Math.abs(twiceArea) / 2;
-}
-
-function distance(first: Point, second: Point): number {
-  return Math.hypot(second.x - first.x, second.y - first.y);
 }
 
 /** Solve an 8x8 system with partial pivoting. */
