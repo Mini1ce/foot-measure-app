@@ -1,14 +1,11 @@
 import type { FootROI, LetterboxPlacement } from '@/types';
 import { FOOT_SEGMENTER_IMAGE_SIZE } from '@/constants';
+import { clamp } from '@/lib/math';
 
 export interface PreparedFootInput {
   canvas: HTMLCanvasElement;
   roi: FootROI;
   placement: LetterboxPlacement;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
 }
 
 /** Match TensorFlow resize-with-pad dimensions without stretching the foot. */

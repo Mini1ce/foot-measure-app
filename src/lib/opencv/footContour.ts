@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped CDN runtime. */
+/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped global runtime. */
 import {
   FootContourResult,
   FootROI,
@@ -15,6 +15,7 @@ import {
 } from '@/lib/calculations/footGeometry';
 import { transformPoint } from '@/lib/calculations/homography';
 import { refineToeEdge, type ToeEdgeRefinement } from '@/lib/opencv/toeEdgeRefiner';
+import { clamp, clamp01, upperMedian } from '@/lib/math';
 
 declare const cv: any;
 
@@ -71,23 +72,9 @@ function emptyFootResult(): FootContourResult {
   };
 }
 
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
-}
-
-function clamp01(value: number): number {
-  return clamp(value, 0, 1);
-}
-
 function oddKernelSize(value: number, minimum: number, maximum: number): number {
   const clamped = Math.round(clamp(value, minimum, maximum));
   return clamped % 2 === 0 ? clamped + 1 : clamped;
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)];
 }
 
 /**
@@ -123,9 +110,9 @@ function createBackgroundDifferenceMask(roiMat: any): any {
     samplePatch(0, roiMat.rows - patchHeight);
     samplePatch(roiMat.cols - patchWidth, roiMat.rows - patchHeight);
 
-    const backgroundRed = median(redSamples);
-    const backgroundGreen = median(greenSamples);
-    const backgroundBlue = median(blueSamples);
+    const backgroundRed = upperMedian(redSamples);
+    const backgroundGreen = upperMedian(greenSamples);
+    const backgroundBlue = upperMedian(blueSamples);
     const sampleDistances = redSamples.map((red, index) =>
       Math.hypot(
         red - backgroundRed,

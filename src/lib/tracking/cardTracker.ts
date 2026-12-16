@@ -9,6 +9,7 @@ import {
   CARD_TRACK_TARGET_SAMPLES,
 } from '@/constants';
 import type { CardDetectionResult, CardIssue, CardTrackingStatus, Point } from '@/types';
+import { axisAngleDistance, clamp01, normalizeHalfTurn } from '@/lib/math';
 
 interface CardTrackSample {
   timestamp: number;
@@ -18,21 +19,6 @@ interface CardTrackSample {
   corners: Point[];
   measurementReady: boolean;
   issue: CardIssue;
-}
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function normalizeHalfTurn(angle: number): number {
-  let normalized = angle;
-  while (normalized >= Math.PI / 2) normalized -= Math.PI;
-  while (normalized < -Math.PI / 2) normalized += Math.PI;
-  return normalized;
-}
-
-function angleDistance(first: number, second: number): number {
-  return Math.abs(normalizeHalfTurn(first - second));
 }
 
 function createSample(
@@ -84,7 +70,7 @@ function difference(first: CardTrackSample, second: CardTrackSample): {
   const center = Math.hypot(second.center.x - first.center.x, second.center.y - first.center.y);
   const scaleBase = Math.max(1e-9, (first.scale + second.scale) / 2);
   const scale = Math.abs(second.scale - first.scale) / scaleBase;
-  const angle = angleDistance(first.angle, second.angle);
+  const angle = axisAngleDistance(first.angle, second.angle);
   // Shape agreement: corners compared after removing the card's movement in
   // the picture. A hand drifts between frames (a second apart on a slow
   // phone), which moves the whole card; a wrong outline changes its shape.

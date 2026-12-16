@@ -6,42 +6,11 @@ import {
   ShoeSizeRecommendation,
 } from '@/types';
 import {
-  CARD_WIDTH_MM,
   LENGTH_SYSTEMATIC_SIGMA_MM,
   SHOE_SIZE_LENGTH_GRACE_MM,
   SHOE_SIZE_TABLE,
   ShoeSizeEntry,
 } from '@/constants';
-
-/**
- * Calculate pixels-per-millimeter ratio from detected card width in pixels.
- * PPM = detectedCardWidthPx / CARD_WIDTH_MM
- */
-export function calculatePPM(detectedCardWidthPx: number): number {
-  if (detectedCardWidthPx <= 0) return 0;
-  return detectedCardWidthPx / CARD_WIDTH_MM;
-}
-
-/**
- * Convert pixel distance to centimeters using PPM ratio.
- * cm = (px / PPM) / 10
- */
-export function pixelsToCm(px: number, ppm: number): number {
-  if (ppm <= 0 || px <= 0) return 0;
-  return (px / ppm) / 10;
-}
-
-/**
- * Euclidean distance between two points.
- */
-export function euclideanDistance(
-  p1: { x: number; y: number },
-  p2: { x: number; y: number }
-): number {
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
-  return Math.sqrt(dx * dx + dy * dy);
-}
 
 /**
  * Shoe size for a foot length in mm: the smallest size whose listed foot

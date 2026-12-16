@@ -207,27 +207,3 @@ export interface LetterboxPlacement {
   height: number;
   targetSize: number;
 }
-
-export interface AppState {
-  step: AppStep;
-  isLoading: boolean;
-  opencvReady: boolean;
-  mediapipeReady: boolean;
-  cameraActive: boolean;
-  cardDetection: CardDetectionResult | null;
-  footContour: FootContourResult | null;
-  measurement: MeasurementResult | null;
-  error: string | null;
-}
-
-export type AppAction =
-  | { type: 'SET_STEP'; payload: AppStep }
-  | { type: 'SET_LOADING'; payload: boolean }
-  | { type: 'SET_OPENCV_READY'; payload: boolean }
-  | { type: 'SET_MEDIAPIPE_READY'; payload: boolean }
-  | { type: 'SET_CAMERA_ACTIVE'; payload: boolean }
-  | { type: 'SET_CARD_DETECTION'; payload: CardDetectionResult | null }
-  | { type: 'SET_FOOT_CONTOUR'; payload: FootContourResult | null }
-  | { type: 'SET_MEASUREMENT'; payload: MeasurementResult | null }
-  | { type: 'SET_ERROR'; payload: string | null }
-  | { type: 'RESET' };

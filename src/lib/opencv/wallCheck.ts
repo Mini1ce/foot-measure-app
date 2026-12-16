@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped CDN runtime. */
+/* eslint-disable @typescript-eslint/no-explicit-any -- OpenCV.js exposes an untyped global runtime. */
 /**
  * Is there a wall behind the card?
  *
@@ -22,6 +22,7 @@
 
 import type { Point } from '@/types';
 import { CARD_HEIGHT_MM } from '@/constants';
+import { upperMedian } from '@/lib/math';
 
 declare const cv: any;
 
@@ -54,11 +55,6 @@ const NO_WALL_MAX_DARK_BAND = 35;
 const NO_WALL_MIN_LINE_SUPPORT = 0.85;
 const LINE_SAMPLE_FROM_MM = 4;
 const LINE_SAMPLE_TO_MM = 30;
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((first, second) => first - second);
-  return sorted[Math.floor(sorted.length / 2)] ?? 0;
-}
 
 function percentile(values: number[], amount: number): number {
   const sorted = [...values].sort((first, second) => first - second);
@@ -244,9 +240,9 @@ export function wallCueBehindCard(
   const floor = sampleStrip(src, farA, farB, { x: -normal.x, y: -normal.y }, pxPerMm);
   if (beyond.gray.length < beyond.total * 0.6 || floor.gray.length < floor.total * 0.6) return null;
   const colorDiff = Math.hypot(
-    median(beyond.r) - median(floor.r),
-    median(beyond.g) - median(floor.g),
-    median(beyond.b) - median(floor.b)
+    upperMedian(beyond.r) - upperMedian(floor.r),
+    upperMedian(beyond.g) - upperMedian(floor.g),
+    upperMedian(beyond.b) - upperMedian(floor.b)
   );
   const darkBand = percentile(floor.gray, 0.5) - percentile(beyond.gray, 0.1);
   const lineSupport = floorLineSupport(src, a, along, normal, edgeLength / pxPerMm, pxPerMm, footPoints);
