@@ -16,6 +16,7 @@ import type {
 } from '@/types';
 import {
   colourOutlineAlternatives,
+  enclosingCardAlternatives,
   detectCard,
   outsideInCardCorners,
   outwardEdgeAlternatives,
@@ -49,6 +50,7 @@ import {
   CAMERA_LEVEL_PRIOR_SIGMA_DEG,
   CARD_CAMERA_FIT_MAX_RMS_PX,
   CARD_CONFIDENCE_THRESHOLD,
+  CARD_MIN_MEASUREMENT_AREA_RATIO,
   FOOT_SEGMENTER_THRESHOLD,
   HEEL_VISIBLE_MAX_GAP_MM,
 } from '@/constants';
@@ -217,6 +219,39 @@ export interface FrameAnalysis {
   cardFollow: CardFollow | null;
 }
 
+/**
+ * A card outline grown from a printed box must have floor outside this share
+ * of its three most floor-like edges. Replays: whole card 0.87-0.92; outlines
+ * with an edge on the card's print 0.25-0.74.
+ */
+const GROWN_CARD_MIN_FLOOR_SHARE = 0.8;
+
+function quadArea(corners: Point[]): number {
+  let twice = 0;
+  for (let index = 0; index < corners.length; index++) {
+    const point = corners[index];
+    const next = corners[(index + 1) % corners.length];
+    twice += point.x * next.y - next.x * point.y;
+  }
+  return Math.abs(twice) / 2;
+}
+
+/** Point inside a convex quad (either winding), with a tolerance in px. */
+function insideQuad(point: Point, corners: Point[], tolerancePx: number): boolean {
+  let sign = 0;
+  for (let index = 0; index < 4; index++) {
+    const a = corners[index];
+    const b = corners[(index + 1) % 4];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!(length > 0)) return false;
+    const side = ((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)) / length;
+    if (Math.abs(side) <= tolerancePx) continue;
+    if (sign === 0) sign = Math.sign(side);
+    else if (Math.sign(side) !== sign) return false;
+  }
+  return true;
+}
+
 export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const { src, frameWidth, frameHeight, rois, segmentation } = input;
   const focalPx = nominalFocalPx(frameWidth, frameHeight);
@@ -287,6 +322,41 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const localImage = detectedLocal ? cardImage : src;
   const mapLocal = detectedLocal ? toFrame : (corners: Point[]) => corners;
   let localCorners = detected.corners;
+  // A card-shaped box printed on the card (ID card fronts, a bank card's
+  // art) is found instead of the card and refused as too small. Look for
+  // the card itself around it: a larger outline of card shape that holds
+  // the box and that a real camera explains.
+  if (detected.issue === 'too-small' && localCorners && !tracked) {
+    const inner = localCorners;
+    const options = enclosingCardAlternatives(localImage, inner);
+    let grown: Point[] | null = null;
+    let grownFloor = 0;
+    let grownCost = Infinity;
+    for (const option of options) {
+      const corners = option.corners;
+      const framed = mapLocal(corners);
+      const cost = fitRms(framed);
+      if (!inner.every((point) => insideQuad(point, corners, 2))) continue;
+      if (quadArea(framed) < frameWidth * frameHeight * CARD_MIN_MEASUREMENT_AREA_RATIO) continue;
+      // The card itself has floor all round it (but for the wall side); a
+      // box inside the card, or an outline with an edge still on the card,
+      // does not. The camera gate below still decides, after the edges are
+      // refined.
+      if (
+        option.floorShare >= GROWN_CARD_MIN_FLOOR_SHARE &&
+        cost <= maxFitRmsPx * 2 &&
+        (option.floorShare > grownFloor + 0.02 || (option.floorShare > grownFloor - 0.02 && cost < grownCost))
+      ) {
+        grown = corners;
+        grownFloor = Math.max(grownFloor, option.floorShare);
+        grownCost = cost;
+      }
+    }
+    if (grown) {
+      localCorners = grown;
+      detected = { ...withCardCorners(detected, mapLocal(grown)), measurementReady: true, issue: null };
+    }
+  }
   // An edge search can take a grout line or the magnetic stripe for a faint
   // card edge. Keep whichever outline (edges, or the colour boundary against
   // the floor) a camera held about level explains best.
@@ -403,7 +473,7 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
       point.x >= roi.x + roi.width - margin ||
       point.y >= roi.y + roi.height - margin
   );
-  const wallCue = wall && cardDetection.corners ? wallCueBehindCard(src, cardDetection.corners, wall.imageLine) : null;
+  const wallCue = wall && cardDetection.corners ? wallCueBehindCard(src, cardDetection.corners, wall.imageLine, footContour?.contourPoints ?? []) : null;
   const noWall = isOpenFloorBehindCard(wallCue);
   const heelHidden =
     !!footContour?.detected &&

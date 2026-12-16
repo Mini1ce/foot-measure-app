@@ -195,10 +195,12 @@ function measureRecord(fullFrame, fullCapture, mask) {
     update = tracker.update(analysis.footContour, calibration, timestamp);
   }
   const measurement = update?.measurement ?? null;
-  if (measurement) return { lengthMm: measurement.lengthMm, widthMm: measurement.widthMm, reason: null };
+  const wallCue = analysis?.wallCue ?? null;
+  if (measurement) return { lengthMm: measurement.lengthMm, widthMm: measurement.widthMm, reason: null, wallCue };
   return {
     lengthMm: null,
     widthMm: null,
+    wallCue,
     reason: !analysis.cardDetection.measurementReady
       ? `card ${analysis.cardDetection.issue ?? 'not ready'}`
       : !analysis.footContour?.detected

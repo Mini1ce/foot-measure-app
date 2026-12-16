@@ -1378,6 +1378,167 @@ export function outwardEdgeAlternatives(src: any, corners: Point[]): Point[][] {
   }
 }
 
+/** Mean brightness step across the edge start→end shifted by offset (px). */
+function edgeStepStrength(gray: any, start: Point, end: Point, normal: Point, offset: number): number {
+  let sum = 0;
+  let count = 0;
+  for (let sample = 0; sample <= 24; sample++) {
+    const amount = 0.15 + (0.7 * sample) / 24;
+    const bx = start.x + (end.x - start.x) * amount + normal.x * offset;
+    const by = start.y + (end.y - start.y) * amount + normal.y * offset;
+    const outer = sampleGray(gray, bx + normal.x * 0.75, by + normal.y * 0.75);
+    const inner = sampleGray(gray, bx - normal.x * 0.75, by - normal.y * 0.75);
+    if (outer === null || inner === null) continue;
+    sum += Math.abs(inner - outer);
+    count++;
+  }
+  return count >= 12 ? sum / count : 0;
+}
+
+/**
+ * Card outlines that enclose a card-shaped box found inside the card (the
+ * printed frame on an ID card's front, a bank card's artwork): every edge is
+ * moved outward, parallel to itself, onto one of the stronger brightness
+ * steps beyond it (or left in place), and only combinations of card shape
+ * are kept. Strongest weakest-edge first; the caller keeps one only if a
+ * real camera explains it.
+ */
+export interface EnclosingCardOutline {
+  corners: Point[];
+  /** Brightness step of the weakest of the four edges. */
+  edgeScore: number;
+  /**
+   * Share of samples 3-8 px outside the outline that look like the floor,
+   * over its three most floor-like edges (the wall-side edge has the wall
+   * outside it).
+   */
+  floorShare: number;
+}
+
+export function enclosingCardAlternatives(src: any, corners: Point[]): EnclosingCardOutline[] {
+  if (corners.length !== 4 || !isConvexQuad(corners)) return [];
+  const { width, height } = edgeLengths(corners);
+  const shortSide = Math.min(width, height);
+  // A printed box can sit against one end of the card, leaving up to about
+  // its own short side and a half to the far edge.
+  const reach = Math.max(10, shortSide * 1.6);
+  const xs = corners.map((point) => point.x);
+  const ys = corners.map((point) => point.y);
+  const margin = reach + 12;
+  const x0 = Math.max(0, Math.floor(Math.min(...xs) - margin));
+  const y0 = Math.max(0, Math.floor(Math.min(...ys) - margin));
+  const x1 = Math.min(src.cols, Math.ceil(Math.max(...xs) + margin));
+  const y1 = Math.min(src.rows, Math.ceil(Math.max(...ys) + margin));
+  if (x1 - x0 < 16 || y1 - y0 < 16) return [];
+  const local = corners.map((point) => ({ x: point.x - x0, y: point.y - y0 }));
+  const center = local.reduce((sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }), { x: 0, y: 0 });
+  const innerArea = width * height;
+  let crop: any = null;
+  let gray: any = null;
+  let views: any[] = [];
+  try {
+    crop = src.roi(new cv.Rect(x0, y0, x1 - x0, y1 - y0));
+    gray = new cv.Mat();
+    cv.cvtColor(crop, gray, src.channels() === 4 ? cv.COLOR_RGBA2GRAY : cv.COLOR_RGB2GRAY);
+    cv.GaussianBlur(gray, gray, new cv.Size(3, 3), 0);
+    views = floorDifferenceViews(crop);
+    const difference = views[0];
+    const differenceData = difference.data as Uint8Array;
+    // Floor-like: within the spread of the crop's own floor around its median.
+    const floorLimit = 18;
+    const floorShare = (quad: Point[]): number => {
+      const quadCenter = quad.reduce((sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }), { x: 0, y: 0 });
+      const shares: number[] = [];
+      for (let edge = 0; edge < 4; edge++) {
+        let floorLike = 0;
+        let samples = 0;
+        const start = quad[edge];
+        const end = quad[(edge + 1) % 4];
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        let normal = { x: -(end.y - start.y) / length, y: (end.x - start.x) / length };
+        const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+        if ((middle.x - quadCenter.x) * normal.x + (middle.y - quadCenter.y) * normal.y < 0) normal = { x: -normal.x, y: -normal.y };
+        for (let sample = 0; sample <= 20; sample++) {
+          const amount = 0.1 + (0.8 * sample) / 20;
+          for (let offset = 3; offset <= 8; offset++) {
+            const x = Math.round(start.x + (end.x - start.x) * amount + normal.x * offset);
+            const y = Math.round(start.y + (end.y - start.y) * amount + normal.y * offset);
+            if (x < 0 || y < 0 || x >= difference.cols || y >= difference.rows) continue;
+            samples++;
+            if (differenceData[y * difference.cols + x] < floorLimit) floorLike++;
+          }
+        }
+        shares.push(samples > 0 ? floorLike / samples : 0);
+      }
+      shares.sort((first, second) => second - first);
+      return (shares[0] + shares[1] + shares[2]) / 3;
+    };
+    const lines: Line[] = [];
+    const options: Array<Array<{ offset: number; value: number }>> = [];
+    for (let edge = 0; edge < 4; edge++) {
+      const start = local[edge];
+      const end = local[(edge + 1) % 4];
+      const length = Math.hypot(end.x - start.x, end.y - start.y);
+      if (length < 10) return [];
+      const along = { x: (end.x - start.x) / length, y: (end.y - start.y) / length };
+      let normal = { x: -along.y, y: along.x };
+      const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+      if ((middle.x - center.x) * normal.x + (middle.y - center.y) * normal.y < 0) normal = { x: -normal.x, y: -normal.y };
+      lines.push({ point: start, direction: along });
+      const peaks = outwardEdgePeaks(gray, start, end, normal, reach)
+        .sort((first, second) => second.value - first.value)
+        .slice(0, 5);
+      options.push([
+        { offset: 0, value: edgeStepStrength(gray, start, end, normal, 0) },
+        ...peaks,
+      ].map((option) => ({ ...option, normal } as { offset: number; value: number; normal: Point })));
+    }
+    const found: Array<{ quad: Point[]; score: number }> = [];
+    const pick = [0, 0, 0, 0];
+    const total = options.reduce((product, list) => product * list.length, 1);
+    for (let combination = 0; combination < total; combination++) {
+      let rest = combination;
+      for (let edge = 0; edge < 4; edge++) {
+        pick[edge] = rest % options[edge].length;
+        rest = Math.floor(rest / options[edge].length);
+      }
+      const chosen = pick.map((index, edge) => options[edge][index] as { offset: number; value: number; normal: Point });
+      if (chosen.every((option) => option.offset === 0)) continue;
+      const shifted = lines.map((line, edge) => ({
+        point: {
+          x: line.point.x + chosen[edge].normal.x * chosen[edge].offset,
+          y: line.point.y + chosen[edge].normal.y * chosen[edge].offset,
+        },
+        direction: line.direction,
+      }));
+      const quad: Point[] = [];
+      for (let index = 0; index < 4; index++) {
+        const corner = intersectLines(shifted[(index + 3) % 4], shifted[index]);
+        if (!corner) break;
+        quad.push(corner);
+      }
+      if (quad.length !== 4 || !isConvexQuad(quad)) continue;
+      const size = edgeLengths(quad);
+      const aspect = Math.max(size.width, size.height) / Math.min(size.width, size.height);
+      if (Math.abs(aspect - CARD_ASPECT_RATIO) / CARD_ASPECT_RATIO > 0.05) continue;
+      if (size.width * size.height < innerArea * 1.25) continue;
+      found.push({ quad, score: Math.min(...chosen.map((option) => option.value)) });
+    }
+    return found
+      .sort((first, second) => second.score - first.score)
+      .slice(0, 12)
+      .map((entry) => ({
+        corners: entry.quad.map((point) => ({ x: point.x + x0, y: point.y + y0 })),
+        edgeScore: entry.score,
+        floorShare: floorShare(entry.quad),
+      }));
+  } finally {
+    crop?.delete();
+    gray?.delete();
+    for (const view of views) view?.delete();
+  }
+}
+
 /**
  * Among straight lines supported by enough edge points (within 1 px), the
  * one furthest outward. Where part of an edge found the card boundary and
