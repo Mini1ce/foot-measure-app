@@ -84,6 +84,9 @@ export default function MeasurePage() {
     startCamera,
     stopCamera,
     flipCamera,
+    torchSupported,
+    torchOn,
+    toggleTorch,
   } = useCamera();
   const { isReady: opencvReady, error: opencvError } = useOpenCV();
   const {
@@ -350,6 +353,8 @@ export default function MeasurePage() {
               onProcessFrame={handleProcessFrame}
               onCapture={handleCapture}
               onFlipCamera={handleFlipCamera}
+              onToggleTorch={torchSupported ? () => void toggleTorch() : undefined}
+              torchOn={torchOn}
               onSendDebugFrame={process.env.NODE_ENV === 'development' ? handleSendDebugFrame : undefined}
               onPrepareDebugFile={process.env.NODE_ENV !== 'development' && debugParam ? handlePrepareDebugFile : undefined}
               latestMeasurement={latestMeasurement}

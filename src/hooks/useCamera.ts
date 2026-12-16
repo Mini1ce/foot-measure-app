@@ -20,6 +20,10 @@ export function useCamera() {
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<CameraErrorInfo | null>(null);
   const [facingMode, setFacingMode] = useState<FacingMode>('environment');
+  // Phone flashlight, where the browser exposes it (Chrome on Android; not
+  // every iPhone browser does, and then no button is shown).
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
 
   const releaseCurrentStream = useCallback((updateState: boolean) => {
     const stream = streamRef.current;
@@ -29,6 +33,8 @@ export function useCamera() {
     if (updateState && mountedRef.current) {
       setIsActive(false);
       setIsStarting(false);
+      setTorchOn(false);
+      setTorchSupported(false);
     }
   }, []);
 
@@ -143,6 +149,9 @@ export function useCamera() {
       if (mountedRef.current && requestToken === requestTokenRef.current) {
         setFacingMode(resolvedFacing);
         setIsActive(true);
+        const capabilities = videoTrack?.getCapabilities?.() as (MediaTrackCapabilities & { torch?: boolean }) | undefined;
+        setTorchSupported(!!capabilities?.torch);
+        setTorchOn(false);
       }
     } catch (cameraError) {
       if (acquiredStream) stopMediaStream(acquiredStream);
@@ -161,6 +170,22 @@ export function useCamera() {
     invalidatePendingRequest();
     releaseCurrentStream(true);
   }, [invalidatePendingRequest, releaseCurrentStream]);
+
+  const toggleTorch = useCallback(async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next } as MediaTrackConstraintSet] });
+      if (mountedRef.current) setTorchOn(next);
+    } catch {
+      // The camera refused (busy, or no torch after all): hide the button.
+      if (mountedRef.current) {
+        setTorchSupported(false);
+        setTorchOn(false);
+      }
+    }
+  }, [torchOn]);
 
   const flipCamera = useCallback(() => {
     const newMode: FacingMode = facingMode === 'environment' ? 'user' : 'environment';
@@ -185,5 +210,8 @@ export function useCamera() {
     startCamera,
     stopCamera,
     flipCamera,
+    torchSupported,
+    torchOn,
+    toggleTorch,
   };
 }

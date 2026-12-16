@@ -28,6 +28,9 @@ interface Step2LiveViewProps {
   onProcessFrame: (video: HTMLVideoElement, canvas: HTMLCanvasElement) => void;
   onCapture: (measurement: MeasurementResult) => void;
   onFlipCamera?: () => void;
+  /** Phone flashlight; omitted when the camera has none. */
+  onToggleTorch?: () => void;
+  torchOn?: boolean;
   /** Dev testing: send the current raw frame to the computer for replay. */
   /** Resolves to null on success, else the error message. */
   onSendDebugFrame?: () => Promise<string | null>;
@@ -52,6 +55,8 @@ export function Step2LiveView({
   onProcessFrame,
   onCapture,
   onFlipCamera,
+  onToggleTorch,
+  torchOn = false,
   onSendDebugFrame,
   onPrepareDebugFile,
   latestMeasurement,
@@ -125,7 +130,7 @@ export function Step2LiveView({
 
   // One short instruction at a time, in plain words.
   const guidanceMessages: Record<string, string> = {
-    'low-light': 'แสงน้อยไป เปิดไฟเพิ่ม',
+    'low-light': onToggleTorch && !torchOn ? 'แสงน้อยไป กดปุ่มไฟแฟลชมุมขวาบน หรือเปิดไฟห้อง' : 'แสงน้อยไป เปิดไฟเพิ่ม',
     'card-not-found': 'ไม่เห็นบัตร วางบัตรในกรอบสีเขียวให้เห็นครบ 4 มุม',
     'card-too-small': 'บัตรเล็กไป ลดมือถือลงอีกนิด',
     'card-too-large': 'ใกล้ไป ยกมือถือขึ้นอีกนิด',
@@ -174,6 +179,8 @@ export function Step2LiveView({
         readiness={readiness}
         onProcessFrame={onProcessFrame}
         onFlipCamera={onFlipCamera}
+        onToggleTorch={onToggleTorch}
+        torchOn={torchOn}
       />
 
       {onSendDebugFrame && (
