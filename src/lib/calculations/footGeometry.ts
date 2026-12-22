@@ -593,3 +593,70 @@ export function measureFootAgainstWall(
   };
 }
 
+
+// ─── Points marked by hand on a still (photo mode) ─────────────────────────
+
+/** Millimetres from the wall (major) and along it (minor). */
+function inWallFrame(plane: Point, wall: WallReference): { major: number; minor: number } {
+  const [wallA, wallB] = wall.planeLine;
+  const length = distance(wallA, wallB);
+  const x = plane.x - wallA.x;
+  const y = plane.y - wallA.y;
+  return {
+    major: x * wall.planeNormal.x + y * wall.planeNormal.y,
+    minor: (x * (wallB.x - wallA.x) + y * (wallB.y - wallA.y)) / length,
+  };
+}
+
+/** The outline point furthest from the wall: the toe edge as seen in the picture. */
+export function outlineToePoint(points: Point[], homography: HomographyTransform, wall: WallReference): Point | null {
+  let best: Point | null = null;
+  let bestMajor = Number.NEGATIVE_INFINITY;
+  for (const point of points) {
+    const plane = transformPoint(homography, point);
+    if (!plane) continue;
+    const { major } = inWallFrame(plane, wall);
+    if (major > bestMajor) {
+      bestMajor = major;
+      best = point;
+    }
+  }
+  return best;
+}
+
+/** Foot length from the wall to a toe edge marked in the picture. */
+export function markedLengthMm(
+  toe: Point,
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): number | null {
+  const plane = transformPoint(homography, toe);
+  if (!plane) return null;
+  const { major } = inWallFrame(removeParallax(plane, camera, TOE_TIP_EDGE_HEIGHT_MM), wall);
+  return major > 0 ? major : null;
+}
+
+/** Foot width between two side edges marked in the picture, measured along the wall. */
+export function markedWidthMm(
+  sides: [Point, Point],
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): number | null {
+  const planes = sides.map((side) => transformPoint(homography, side));
+  const [first, second] = planes;
+  if (!first || !second) return null;
+  const [wallA, wallB] = wall.planeLine;
+  const length = distance(wallA, wallB);
+  const along = { x: (wallB.x - wallA.x) / length, y: (wallB.y - wallA.y) / length };
+  const sign = inWallFrame(second, wall).minor >= inWallFrame(first, wall).minor ? 1 : -1;
+  const minors = [
+    { point: first, outward: { x: -along.x * sign, y: -along.y * sign } },
+    { point: second, outward: { x: along.x * sign, y: along.y * sign } },
+  ].map(({ point, outward }) =>
+    inWallFrame(removeParallax(point, camera, ballEdgeHeight(point, outward, camera)), wall).minor
+  );
+  const width = Math.abs(minors[1] - minors[0]);
+  return width > 0 ? width : null;
+}

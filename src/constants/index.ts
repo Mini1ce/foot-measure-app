@@ -147,3 +147,48 @@ export const SHOE_SIZE_TABLE: ShoeSizeEntry[] = [
   { lengthMm: 310, eu: '48',   usMen: '12.5', usWomen: '14',  uk: '11.5' },
   { lengthMm: 315, eu: '49',   usMen: '13',   usWomen: '14.5',uk: '12' },
 ];
+
+// ─── Photo mode (/measure): aim, shoot a burst, analyse the stills ─────────
+
+/** No hint about what is wrong before this (ms after the camera is ready). */
+export const CAPTURE_HINT_AFTER_MS = 2000;
+/** The "shoot it myself" button appears this long after the camera is ready. */
+export const CAPTURE_MANUAL_BUTTON_AFTER_MS = 5000;
+/** The phone must be still, with everything in place, for this long. */
+export const CAPTURE_STEADY_MS = 500;
+/** A manual shot waits this long for a still phone, then shoots anyway. */
+export const CAPTURE_MANUAL_WAIT_MS = 2500;
+/** A foot or card check stays valid this long while newer checks run. */
+export const CAPTURE_CHECK_VALID_MS = 2500;
+/** Pause between two aim checks: at least this, so the page stays responsive. */
+export const CAPTURE_AIM_MIN_INTERVAL_MS = 250;
+/** Movement between two video samples (share of the frame width) that still counts as still. */
+export const CAPTURE_MAX_MOTION = 0.006;
+export const CAPTURE_BURST_FRAMES = 7;
+export const CAPTURE_BURST_INTERVAL_MS = 90;
+/** Frames blurrier than this share of the sharpest one are not analysed. */
+export const CAPTURE_MIN_RELATIVE_SHARPNESS = 0.6;
+/**
+ * Card edge and heel end against the blue line, as a share of the foot
+ * guide's height. Real saved frames: card edge within 0.08 of the line in 90%
+ * of them, foot outline reaching 0.88 or lower in 95%.
+ */
+export const CAPTURE_LINE_TOLERANCE = 0.08;
+export const CAPTURE_HEEL_MIN_POSITION = 0.85;
+/** Stills must agree: at least this many, within this length range. */
+export const CAPTURE_MIN_AGREEING = 4;
+export const CAPTURE_AGREE_RANGE_MM = 5;
+/** A still this far from the agreed length means the card outline is ambiguous: no answer, retake. */
+export const CAPTURE_RIVAL_MM = 8;
+/**
+ * Each still searches the card in a slightly different area (fraction added
+ * per side). On real photos a wrong outline often holds only for one search
+ * area, so it no longer repeats in every still and outvotes the right one.
+ */
+export const CAPTURE_CARD_GUIDE_CHANGES = [0, 0.03, -0.03, 0.06, -0.05, 0.015, -0.015];
+/**
+ * Corners placed by finger may miss a true card view by this much (px at 720
+ * wide). Looser than CARD_CAMERA_FIT_MAX_RMS_PX: the camera fit averages the
+ * finger error out, but an outline that is not card-shaped is still refused.
+ */
+export const CAPTURE_MANUAL_CARD_MAX_RMS_PX = 5;

@@ -106,3 +106,22 @@ export async function captureFrameBlob(
     },
   };
 }
+
+/** A still already held in a canvas, with the geometry measured on that same still. */
+export function captureFromCanvas(
+  canvas: HTMLCanvasElement,
+  footContour: FootContourResult | null,
+  cardDetection: CardDetectionResult | null,
+  rois: FrameRois | null
+): ValidationCapture | null {
+  try {
+    return {
+      frameImage: canvas.toDataURL('image/png'),
+      frameWidth: canvas.width,
+      frameHeight: canvas.height,
+      ...scaledGeometry(canvas.width, canvas.height, footContour, cardDetection, rois),
+    };
+  } catch {
+    return null;
+  }
+}
