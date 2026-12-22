@@ -1,106 +1,46 @@
 'use client';
 
-import { unlockFeedbackAudio } from '@/lib/ui/feedback';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import {
-  AppStep,
-  CardDetectionResult,
-  CardTrackingStatus,
-  FootContourResult,
-  FootTrackingStatus,
-  MeasurementResult,
-  MeasurementReadiness,
-} from '@/types';
-import { useCamera } from '@/hooks/useCamera';
-import { useOpenCV } from '@/hooks/useOpenCV';
-import { useMediaPipe } from '@/hooks/useMediaPipe';
-import { useMeasurement } from '@/hooks/useMeasurement';
-import { warmUpPipeline } from '@/lib/pipeline/warmUp';
-import { StepIndicator } from '@/components/ui/StepIndicator';
-import { Step1Instructions } from '@/components/steps/Step1Instructions';
-import { Step2LiveView } from '@/components/steps/Step2LiveView';
-import { Step3Results } from '@/components/steps/Step3Results';
-import { initialFootTrackingStatus } from '@/lib/tracking/footTracker';
-import { CARD_TRACK_TARGET_SAMPLES } from '@/constants';
-import { captureFrameBlob, captureValidationSnapshot } from '@/lib/validation/capture';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AppStep, MeasurementResult } from '@/types';
 import type { FootSide, ValidationCapture } from '@/lib/validation/store';
-import type { FrameRois } from '@/lib/pipeline/analyzeFrame';
-import { currentTiltPrior, enableDeviceTilt, tiltDiagnostics, tiltSourceNow } from '@/lib/sensors/deviceTilt';
+import type { StillIssue } from '@/lib/capture/stills';
+import { PhotoAim } from '@/components/capture/PhotoAim';
+import { PhotoReview } from '@/components/capture/PhotoReview';
+import { Step1Instructions } from '@/components/steps/Step1Instructions';
+import { Step3Results } from '@/components/steps/Step3Results';
+import { FootSideToggle } from '@/components/ui/FootSideToggle';
+import { StepIndicator } from '@/components/ui/StepIndicator';
+import { useCamera } from '@/hooks/useCamera';
+import { useMediaPipe } from '@/hooks/useMediaPipe';
+import { useOpenCV } from '@/hooks/useOpenCV';
+import { releaseCanvas, usePhotoCapture, type BurstOutcome } from '@/hooks/usePhotoCapture';
+import { warmUpPipeline } from '@/lib/pipeline/warmUp';
+import { enableDeviceTilt } from '@/lib/sensors/deviceTilt';
+import { playSuccessFeedback, unlockFeedbackAudio } from '@/lib/ui/feedback';
 
-const subscribeNever = () => () => {};
+const FAILURE_TEXT: Record<StillIssue, string> = {
+  card: 'หาขอบบัตรไม่เจอ ใช้บัตรด้านที่มีสี วางให้ราบ แล้วอย่าให้มีอะไรบัง',
+  'foot-not-found': 'หาเท้าไม่เจอ ถอดถุงเท้า พับขากางเกง และอย่าให้เงาบังเท้า',
+  'foot-outside-guide': 'เท้าชิดขอบกรอบเกินไป ให้เท้าอยู่กลางกรอบ',
+  'heel-hidden': 'ขาบังส้นเท้า ยืดขาออกเล็กน้อย',
+  'no-wall': 'ไม่พบผนังหลังบัตร ให้ส้นเท้าและบัตรชิดผนังหรือขอบตู้',
+  'not-a-foot': 'ขนาดที่ได้ไม่เหมือนเท้า จัดเท้าและบัตรใหม่ให้อยู่ในกรอบ',
+  error: 'วิเคราะห์ภาพไม่สำเร็จ',
+};
 
-function initialCardTrackingStatus(): CardTrackingStatus {
-  return {
-    sampleCount: 0,
-    targetSamples: CARD_TRACK_TARGET_SAMPLES,
-    isStable: false,
-    consistency: 0,
-    issue: 'not-found',
-    resetRequired: false,
-  };
-}
-
-function initialReadiness(): MeasurementReadiness {
-  return {
-    cameraReady: false,
-    cardDetected: false,
-    cardStable: false,
-    footDetected: false,
-    homographyValid: false,
-    trackingReady: false,
-    canCapture: false,
-    quality: 'low',
-    confidence: 0,
-    guidance: [],
-    processingTimeMs: 0,
-  };
-}
-
+/** Photo mode: aim, shoot automatically, check the still, then the result. */
 export default function MeasurePage() {
   const [step, setStep] = useState<AppStep>(1);
-  const shouldStartCameraRef = useRef(false);
-  const wasCameraActiveRef = useRef(false);
-  const [cardDetection, setCardDetection] = useState<CardDetectionResult | null>(null);
-  const [footContour, setFootContour] = useState<FootContourResult | null>(null);
-  const [footTracking, setFootTracking] = useState<FootTrackingStatus>(
-    initialFootTrackingStatus
-  );
-  const [referenceTracking, setReferenceTracking] = useState<CardTrackingStatus>(
-    initialCardTrackingStatus
-  );
-  const [readiness, setReadiness] = useState<MeasurementReadiness>(initialReadiness);
-  const [latestMeasurement, setLatestMeasurement] = useState<MeasurementResult | null>(null);
-  const [finalMeasurement, setFinalMeasurement] = useState<MeasurementResult | null>(null);
-  const [finalCapture, setFinalCapture] = useState<ValidationCapture | null>(null);
-  const latestRoisRef = useRef<FrameRois | null>(null);
-  // Left foot: foot guide left, card right (the card sits on the big-toe
-  // side). Right foot mirrors it.
   const [footSide, setFootSide] = useState<FootSide>('left');
-
-  const {
-    videoRef,
-    isActive,
-    isStarting: cameraStarting,
-    error: cameraError,
-    startCamera,
-    stopCamera,
-    flipCamera,
-    torchSupported,
-    torchOn,
-    toggleTorch,
-  } = useCamera();
+  const [shot, setShot] = useState<{ outcome: BurstOutcome; trigger: 'auto' | 'manual' } | null>(null);
+  const [final, setFinal] = useState<{ measurement: MeasurementResult; capture: ValidationCapture | null } | null>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const { videoRef, isActive, isStarting, error: cameraError, startCamera, stopCamera, torchSupported, torchOn, toggleTorch } = useCamera();
   const { isReady: opencvReady, error: opencvError } = useOpenCV();
-  const {
-    isReady: mediapipeReady,
-    footSegmenterReady,
-    error: mediapipeError,
-    segmentFoot,
-  } = useMediaPipe();
-  const { processFrame, resetTracking } = useMeasurement();
+  const { isReady: mediapipeReady, footSegmenterReady, error: mediapipeError, segmentFoot } = useMediaPipe();
 
-  // Run the frame analysis once on a drawn scene while the instructions are
-  // on screen: its first run is slow (every OpenCV routine runs for the first
-  // time) and used to freeze the camera view right after the scan started.
+  // The first analysis is slow (every OpenCV routine runs for the first time),
+  // so run it once on a drawn scene behind the instructions.
   const stepRef = useRef(step);
   useEffect(() => {
     stepRef.current = step;
@@ -114,245 +54,68 @@ export default function MeasurePage() {
       try {
         warmUpPipeline();
       } catch {
-        // Only a speed-up: the first real frame does the same work.
+        // Only a speed-up.
       }
     }, 300);
     return () => clearTimeout(timer);
   }, [opencvReady]);
 
-  // Handle frame processing callback
-  const handleProcessFrame = useCallback(
-    (video: HTMLVideoElement, canvas: HTMLCanvasElement) => {
-      const result = processFrame(
-        video,
-        canvas,
-        footSegmenterReady ? segmentFoot : null,
-        opencvReady,
-        footSegmenterReady,
-        footSide === 'right'
-      );
+  const handleShot = useCallback(() => {
+    playSuccessFeedback();
+    stopCamera();
+  }, [stopCamera]);
+  const handleOutcome = useCallback((outcome: BurstOutcome, trigger: 'auto' | 'manual') => {
+    setShot({ outcome, trigger });
+  }, []);
+  const { phase, aim, progress, manualWaiting, requestShot, restart } = usePhotoCapture({
+    videoRef,
+    viewRef,
+    active: isActive && step === 2,
+    opencvReady,
+    segmentFoot: footSegmenterReady ? segmentFoot : null,
+    mirrored: footSide === 'right',
+    onShot: handleShot,
+    onOutcome: handleOutcome,
+  });
 
-      if (!result.processed) return;
-      latestRoisRef.current = result.rois;
-      setCardDetection(result.cardDetection);
-      setFootContour(result.footContour);
-      setFootTracking(result.trackingStatus ?? initialFootTrackingStatus());
-      setReferenceTracking(result.cardTracking ?? initialCardTrackingStatus());
-      setReadiness(result.readiness ?? initialReadiness());
-      setLatestMeasurement(result.measurement);
-    },
-    [
-      processFrame,
-      segmentFoot,
-      opencvReady,
-      footSegmenterReady,
-      footSide,
-    ]
-  );
+  const aiming = step === 2 && (phase === 'aiming' || phase === 'shooting');
+  // The camera starts once the <video> is on the page.
+  const wantCameraRef = useRef(false);
+  useEffect(() => {
+    if (!aiming || !wantCameraRef.current) return;
+    wantCameraRef.current = false;
+    void startCamera('environment');
+  }, [aiming, startCamera]);
 
-  const handleStart = useCallback(() => {
-    // Inside the tap: iOS only grants the tilt sensor from a user gesture.
-    // Without it the measurement falls back to a "held level" prior.
+  const openCamera = useCallback(() => {
+    if (shot && shot.outcome.kind !== 'failed') releaseCanvas(shot.outcome.still.canvas);
+    setShot(null);
+    setFinal(null);
+    restart();
+    wantCameraRef.current = true;
+    setStep(2);
+  }, [shot, restart]);
+
+  const handleStart = () => {
+    // Inside the tap: iOS grants the tilt sensor and sound only from one.
     void enableDeviceTilt();
-    // Also inside the tap: browsers only allow the success beep after one.
     unlockFeedbackAudio();
-    // Switch to step 2 first so the <video> element mounts,
-    // then useEffect will call startCamera once videoRef is ready.
-    resetTracking();
-    setFootTracking(initialFootTrackingStatus());
-    setLatestMeasurement(null);
-    setReferenceTracking(initialCardTrackingStatus());
-    setReadiness(initialReadiness());
-    shouldStartCameraRef.current = true;
-    setStep(2);
-  }, [resetTracking]);
+    openCamera();
+  };
 
-  // Start camera only after Step 2 has mounted (videoRef is ready)
-  useEffect(() => {
-    if (shouldStartCameraRef.current && step === 2) {
-      shouldStartCameraRef.current = false;
-      void startCamera('environment');
-    }
-  }, [step, startCamera]);
-
-  // Dev only: post the raw frame the phone could not measure to this
-  // computer (app/api/debug-frame) so it can be replayed offline.
-  // `saved`: the result the user just saved (sent automatically, so its
-  // numbers reach the computer without being typed in).
-  // Hidden tester tool on the public site: /measure?debug=1 lets a tester
-  // share the current frame (and its timing log) from the phone itself.
-  // Nothing is uploaded anywhere; the tester chooses where to send it.
-  const debugParam = useSyncExternalStore(
-    subscribeNever,
-    () => new URLSearchParams(window.location.search).has('debug'),
-    () => false
-  );
-
-  const buildDebugRecord = useCallback(async (saved?: MeasurementResult) => {
-    const { blob, capture } = await captureFrameBlob(
-      videoRef.current,
-      footContour,
-      cardDetection,
-      latestRoisRef.current
-    );
-    const record = {
-      id: `${saved ? 'saved' : 'live'}-${Date.now()}`,
-      createdAt: Date.now(),
-      measuredLengthMm: (saved ?? latestMeasurement)?.footLengthMm ?? 0,
-      measuredWidthMm: (saved ?? latestMeasurement)?.footWidthMm ?? 0,
-      confidence: readiness.confidence,
-      quality: readiness.quality,
-      trueLengthMm: 0,
-      trueWidthMm: null,
-      footSide,
-      note: `${saved ? `saved ${saved.footLengthMm?.toFixed(1)}x${saved.footWidthMm?.toFixed(1)}mm q ${saved.quality} c ${saved.confidence.toFixed(2)}; ` : ''}live: opencv ${opencvReady} model ${footSegmenterReady} frame ${readiness.processingTimeMs.toFixed(0)}ms [${Object.entries(readiness.stageTimesMs ?? {}).map(([stage, ms]) => `${stage} ${ms}`).join(', ')}] heap ${(((performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6).toFixed(0)}MB; card ${cardDetection?.issue ?? (cardDetection?.measurementReady ? 'ready' : 'none')}; foot ${footContour?.detected ? 'found' : 'none'}; guidance ${readiness.guidance.join(',')}; tilt ${tiltSourceNow()} [${tiltDiagnostics()}]`,
-      userAgent: navigator.userAgent,
-      capture,
-      // Gravity reading at upload time, so the frame replays with the
-      // same tilt prior the phone used (null: no fresh sensor reading).
-      tiltPrior: currentTiltPrior(capture.frameWidth, capture.frameHeight) ?? null,
-    };
-    return { blob, record };
-  }, [videoRef, footContour, cardDetection, latestMeasurement, readiness, opencvReady, footSegmenterReady, footSide]);
-
-  const handlePrepareDebugFile = useCallback(async (): Promise<File> => {
-    const { blob, record } = await buildDebugRecord();
-    const frameImage = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error ?? new Error('read failed'));
-      reader.readAsDataURL(blob);
-    });
-    const body = JSON.stringify({
-      schema: 'foot-measure-validation/v1',
-      exportedAt: new Date().toISOString(),
-      records: [{ ...record, capture: { ...record.capture, frameImage } }],
-    });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    return new File([body], `foot-frame-${stamp}.json`, { type: 'application/json' });
-  }, [buildDebugRecord]);
-
-  const handleSendDebugFrame = useCallback(async (saved?: MeasurementResult): Promise<string | null> => {
-    try {
-      const { blob, record } = await buildDebugRecord(saved);
-      const form = new FormData();
-      form.append('record', JSON.stringify(record));
-      form.append('frame', blob, 'frame.png');
-      const response = await fetch('/api/debug-frame', { method: 'POST', body: form });
-      if (!response.ok) throw new Error(`server ${response.status}: ${(await response.text()).slice(0, 120)}`);
-      return null;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn('[DebugFrame] upload failed:', message);
-      return message;
-    }
-  }, [buildDebugRecord]);
-
-  const handleCapture = useCallback((measurement: MeasurementResult) => {
-    // Keep the frame and geometry for an optional accuracy-test record.
-    setFinalCapture(captureValidationSnapshot(
-        videoRef.current,
-        footContour,
-        cardDetection,
-        latestRoisRef.current
-      ));
-    // Dev: the saved result reaches this computer too (frame + numbers).
-    if (process.env.NODE_ENV === 'development') void handleSendDebugFrame(measurement);
-    setFinalMeasurement(measurement);
-    setStep(3);
-  }, [videoRef, footContour, cardDetection, handleSendDebugFrame]);
-
-  const handleRemeasure = useCallback(() => {
-    resetTracking();
-    setFinalMeasurement(null);
-    setFinalCapture(null);
-    setLatestMeasurement(null);
-    setCardDetection(null);
-    setFootContour(null);
-    setFootTracking(initialFootTrackingStatus());
-    setReferenceTracking(initialCardTrackingStatus());
-    setReadiness(initialReadiness());
-    shouldStartCameraRef.current = true;
-    setStep(2);
-  }, [resetTracking]);
-
-  const handleFlipCamera = useCallback(() => {
-    resetTracking();
-    setLatestMeasurement(null);
-    setCardDetection(null);
-    setFootContour(null);
-    setFootTracking(initialFootTrackingStatus());
-    setReferenceTracking(initialCardTrackingStatus());
-    setReadiness(initialReadiness());
-    flipCamera();
-  }, [flipCamera, resetTracking]);
-
-  // Stop camera when not in step 2
-  useEffect(() => {
-    if (step !== 2 && isActive) {
-      stopCamera();
-    }
-  }, [step, isActive, stopCamera]);
-
-  // A stopped/ended stream must invalidate every previously capturable frame.
-  useEffect(() => {
-    if (wasCameraActiveRef.current && !isActive) {
-      resetTracking();
-      setCardDetection(null);
-      setFootContour(null);
-      setFootTracking(initialFootTrackingStatus());
-      setReferenceTracking(initialCardTrackingStatus());
-      setReadiness(initialReadiness());
-      setLatestMeasurement(null);
-    }
-    wasCameraActiveRef.current = isActive;
-  }, [isActive, resetTracking]);
-
+  const outcome = shot?.outcome ?? null;
+  const errors = [cameraError && `📷 ${cameraError.message}`, opencvError && `Detection engine error: ${opencvError}`, mediapipeError];
   return (
     <div className="min-h-screen bg-gray-950 flex flex-col">
-      {/* Ambient gradient background */}
-      <div className="fixed inset-0 pointer-events-none">
-        <div className="absolute -top-32 -left-32 w-80 h-80 bg-indigo-600/15 rounded-full blur-3xl" />
-        <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-violet-600/10 rounded-full blur-3xl" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-emerald-600/5 rounded-full blur-3xl" />
-      </div>
-
-      {/* Content */}
       <div className="relative flex flex-col flex-1 w-full max-w-md mx-auto px-4 py-6 gap-6">
-        {/* Header */}
         <div className="text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-600/10 border border-indigo-500/20 text-indigo-400 text-xs font-medium mb-3">
-            <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
-            AI-Powered Foot Measurement
-          </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">FootMeasure</h1>
         </div>
+        <StepIndicator currentStep={step} opencvReady={opencvReady} mediapipeReady={mediapipeReady} />
+        {errors.filter(Boolean).map((text) => (
+          <div key={String(text)} className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-red-300 text-xs text-center">{text}</div>
+        ))}
 
-        {/* Step indicator */}
-        <StepIndicator
-          currentStep={step}
-          opencvReady={opencvReady}
-          mediapipeReady={mediapipeReady}
-        />
-
-        {/* Camera error banner */}
-        {cameraError && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-red-400 text-xs text-center">
-            📷 {cameraError.message}
-          </div>
-        )}
-        {opencvError && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-red-400 text-xs text-center">
-            Detection engine error: {opencvError}
-          </div>
-        )}
-        {mediapipeError && (
-          <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3 text-amber-300 text-xs text-center">
-            {mediapipeError}
-          </div>
-        )}
-
-        {/* Step content */}
         <div className="flex-1">
           {step === 1 && (
             <Step1Instructions
@@ -364,45 +127,72 @@ export default function MeasurePage() {
             />
           )}
 
-          {step === 2 && (
-            <Step2LiveView
-              videoRef={videoRef}
-              cameraActive={isActive}
-              cameraStarting={cameraStarting}
-              cardDetection={cardDetection}
-              cardTracking={referenceTracking}
-              footContour={footContour}
-              trackingStatus={footTracking}
-              onProcessFrame={handleProcessFrame}
-              onCapture={handleCapture}
-              onFlipCamera={handleFlipCamera}
-              onToggleTorch={torchSupported ? () => void toggleTorch() : undefined}
-              torchOn={torchOn}
-              onSendDebugFrame={process.env.NODE_ENV === 'development' ? handleSendDebugFrame : undefined}
-              onPrepareDebugFile={process.env.NODE_ENV !== 'development' && debugParam ? handlePrepareDebugFile : undefined}
-              latestMeasurement={latestMeasurement}
-              opencvReady={opencvReady}
-              footSegmenterReady={footSegmenterReady}
-              readiness={readiness}
-              footSide={footSide}
-              onFootSideChange={setFootSide}
+          {aiming && (
+            <div className="flex flex-col gap-4">
+              <FootSideToggle value={footSide} onChange={setFootSide} compact />
+              <PhotoAim
+                videoRef={videoRef}
+                viewRef={viewRef}
+                cameraActive={isActive}
+                cameraStarting={isStarting}
+                mirrored={footSide === 'right'}
+                aim={aim}
+                shooting={phase === 'shooting'}
+                manualWaiting={manualWaiting}
+                onManualShot={requestShot}
+                onToggleTorch={torchSupported ? () => void toggleTorch() : undefined}
+                torchOn={torchOn}
+              />
+            </div>
+          )}
+
+          {step === 2 && phase === 'analysing' && (
+            <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/40 p-6 text-center space-y-4" role="status">
+              <div className="text-xl font-bold text-emerald-200">ได้ภาพแล้ว วางมือถือลงได้</div>
+              <div className="text-sm text-white/70">กำลังวัดจากภาพ {Math.min(progress.done + 1, progress.total)} จาก {progress.total}</div>
+              <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-400 transition-[width]"
+                  style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {step === 2 && phase === 'done' && outcome?.kind === 'failed' && (
+            <div className="rounded-2xl bg-amber-500/15 border border-amber-400/40 p-6 text-center space-y-4" role="alert">
+              <div className="text-xl font-bold text-amber-100">ภาพนี้ยังวัดไม่ได้</div>
+              <div className="text-base text-amber-100/90 leading-relaxed">{FAILURE_TEXT[outcome.reason]}</div>
+              <button onClick={openCamera} className="w-full rounded-2xl bg-white py-4 text-base font-bold text-gray-900 active:scale-[0.98]">
+                ถ่ายใหม่
+              </button>
+            </div>
+          )}
+
+          {step === 2 && phase === 'done' && shot && outcome && outcome.kind !== 'failed' && (
+            <PhotoReview
+              outcome={outcome}
+              trigger={shot.trigger}
+              onRetake={openCamera}
+              onConfirm={(measurement, capture) => {
+                setFinal({ measurement, capture });
+                setStep(3);
+              }}
             />
           )}
 
-          {step === 3 && finalMeasurement && (
+          {step === 3 && final && (
             <Step3Results
-              measurement={finalMeasurement}
-              capture={finalCapture}
-              onRemeasure={handleRemeasure}
+              measurement={final.measurement}
+              capture={final.capture}
+              onRemeasure={openCamera}
               footSide={footSide}
+              sourceNote="วัดจากภาพที่ถ่ายและตรวจแล้ว"
             />
           )}
         </div>
 
-        {/* Footer */}
-        <div className="text-center text-[10px] text-white/20">
-          All processing is done on-device · No data leaves your browser
-        </div>
+        <p className="text-center text-[11px] text-white/40">ประมวลผลในเครื่องเท่านั้น ไม่ส่งภาพออกไปไหน</p>
       </div>
     </div>
   );

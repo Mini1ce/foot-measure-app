@@ -26,6 +26,13 @@ function signed(value: number): string {
   return `${value >= 0 ? '+' : ''}${value.toFixed(1)}`;
 }
 
+/** How much repeated errors scatter; null for fewer than two. */
+function standardDeviation(values: number[]): number | null {
+  if (values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1));
+}
+
 function download(filename: string, content: string): void {
   const blob = new Blob([content], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -70,6 +77,20 @@ export default function ValidationPage() {
       ),
     [records]
   );
+
+  // Photo mode against live scanning, shown once both have been tried.
+  const byMode = useMemo(() => {
+    const groups = [
+      { label: 'สแกนสด', items: records.filter((record) => record.capture && !record.capture.photo) },
+      { label: 'ถ่ายภาพ', items: records.filter((record) => record.capture?.photo && record.capture.photo.moved.length === 0) },
+      { label: 'ถ่ายภาพ + แก้เอง', items: records.filter((record) => (record.capture?.photo?.moved.length ?? 0) > 0) },
+    ].filter((group) => group.items.length > 0);
+    return groups.map(({ label, items }) => ({
+      label,
+      stats: computeValidationStats(items),
+      spread: standardDeviation(items.map((item) => item.measuredLengthMm - item.trueLengthMm)),
+    }));
+  }, [records]);
 
   const exportAll = (includeImages: boolean) => {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
@@ -149,6 +170,34 @@ export default function ValidationPage() {
                 ? 'ผ่านเป้า 95% อย่างมีนัยสำคัญทางสถิติ'
                 : 'ยังยืนยันเป้า 95% ไม่ได้ — ต้องมีข้อมูลมากพอ (อย่างน้อยประมาณ 75 การวัดที่ผ่านเกณฑ์ทั้งหมด) และหลายคน หลายพื้น หลายมือถือ'}
             </p>
+          </div>
+        )}
+
+        {byMode.length > 1 && (
+          <div className="rounded-2xl bg-white/5 border border-white/10 p-4 text-sm">
+            <div className="font-semibold">เทียบวิธีวัด</div>
+            <table className="mt-2 w-full text-left text-xs">
+              <thead className="text-white/50">
+                <tr>
+                  <th className="py-1 font-medium">วิธี</th>
+                  <th className="py-1 font-medium">ครั้ง</th>
+                  <th className="py-1 font-medium">คลาดเฉลี่ย</th>
+                  <th className="py-1 font-medium">แกว่ง (SD)</th>
+                  <th className="py-1 font-medium">ในเกณฑ์</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {byMode.map(({ label, spread, stats: modeStats }) => (
+                  <tr key={label} className="border-t border-white/10">
+                    <td className="py-1.5">{label}</td>
+                    <td>{modeStats.count}</td>
+                    <td>{modeStats.lengthMaeMm.toFixed(1)} มม.</td>
+                    <td>{spread === null ? '—' : `${spread.toFixed(1)} มม.`}</td>
+                    <td>{percent(modeStats.withinToleranceRate)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
 

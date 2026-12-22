@@ -14,7 +14,14 @@ function percentage(value: number): string {
  * Display-space placement guides aligned with the object-cover ROI mapping.
  * `mirrored`: right-foot layout, foot guide on the right and card on the left.
  */
-export function GuideOverlay({ mirrored = false }: { mirrored?: boolean }) {
+export function GuideOverlay({
+  mirrored = false,
+  lineReady = false,
+}: {
+  mirrored?: boolean;
+  /** Photo mode: the foot and card sit on the wall line, shown in green. */
+  lineReady?: boolean;
+}) {
   const footX = mirrored ? 1 - FOOT_GUIDE_RECT.x - FOOT_GUIDE_RECT.width : FOOT_GUIDE_RECT.x;
   const cardX = mirrored ? 1 - CARD_GUIDE_LAYOUT.x - CARD_GUIDE_LAYOUT.width : CARD_GUIDE_LAYOUT.x;
   return (
@@ -70,10 +77,10 @@ export function GuideOverlay({ mirrored = false }: { mirrored?: boolean }) {
 
       {/* The wall line: both guides end here, and so do the heel and the card. */}
       <div
-        className="absolute inset-x-0 border-t-2 border-sky-300/80"
+        className={`absolute inset-x-0 ${lineReady ? 'border-t-4 border-emerald-400' : 'border-t-2 border-sky-300/80'}`}
         style={{ top: percentage(FOOT_GUIDE_RECT.y + FOOT_GUIDE_RECT.height) }}
       >
-        <div className={`absolute ${mirrored ? 'right-2' : 'left-2'} top-0.5 whitespace-nowrap rounded bg-sky-500/85 px-1.5 py-0.5 text-[9px] font-bold text-white`}>
+        <div className={`absolute ${mirrored ? 'right-2' : 'left-2'} top-0.5 whitespace-nowrap rounded ${lineReady ? 'bg-emerald-500/90' : 'bg-sky-500/85'} px-1.5 py-0.5 text-[9px] font-bold text-white`}>
           ผนัง: ส้นเท้าและบัตรชิดเส้นนี้
         </div>
       </div>

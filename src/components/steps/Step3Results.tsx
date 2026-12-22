@@ -14,9 +14,11 @@ interface Step3ResultsProps {
   capture?: ValidationCapture | null;
   onRemeasure: () => void;
   footSide?: FootSide;
+  /** How the result was taken; defaults to the live scan's wording. */
+  sourceNote?: string;
 }
 
-export function Step3Results({ measurement, capture = null, onRemeasure, footSide = 'right' }: Step3ResultsProps) {
+export function Step3Results({ measurement, capture = null, onRemeasure, footSide = 'right', sourceNote }: Step3ResultsProps) {
   const handleShare = async () => {
     const size = measurement.shoeSize;
     const shoeText = size
@@ -43,7 +45,7 @@ export function Step3Results({ measurement, capture = null, onRemeasure, footSid
       <div className="text-center">
         <div className="text-4xl mb-2">✅</div>
         <h2 className="text-xl font-bold text-white">ผลการวัด</h2>
-        <p className="text-white/40 text-sm mt-1">วัดจากภาพที่นิ่ง {FOOT_TRACK_TARGET_SAMPLES} ภาพ</p>
+        <p className="text-white/40 text-sm mt-1">{sourceNote ?? `วัดจากภาพที่นิ่ง ${FOOT_TRACK_TARGET_SAMPLES} ภาพ`}</p>
       </div>
 
       {/* Main result card */}

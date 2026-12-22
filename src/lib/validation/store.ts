@@ -22,6 +22,24 @@ export interface ValidationCapture {
   /** Foot search ROI fed to the segmenter, and the card guide (frame pixels). */
   footRoi: FootROI | null;
   cardGuide: FootROI | null;
+  /** Photo mode only: how the result came about, for tuning. */
+  photo?: PhotoCaptureInfo;
+}
+
+export interface PhotoCaptureInfo {
+  trigger: 'auto' | 'manual';
+  /** Every analysed still: its length and width, or why it was not used. */
+  stills: { lengthMm: number | null; widthMm: number | null; issue: string | null }[];
+  /** What the user moved on the review screen. */
+  moved: ('card' | 'toe' | 'sides')[];
+  /** The app's own answer before any correction (frame pixels, millimetres). */
+  autoCardCorners: Point[] | null;
+  autoToe: Point | null;
+  autoLengthMm: number | null;
+  autoWidthMm: number | null;
+  /** The toe edge the shown length runs to (frame pixels). */
+  toe: Point | null;
+  tiltDown: [number, number, number] | null;
 }
 
 export interface ValidationRecord {

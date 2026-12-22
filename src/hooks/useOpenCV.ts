@@ -6,11 +6,25 @@ import { useEffect, useState } from 'react';
 declare global {
   interface Window {
     cv: any;
+    Module?: unknown;
   }
 }
 
 const OPENCV_SCRIPT_ID = 'opencv-js-runtime';
 const OPENCV_URL = '/opencv.js';
+
+/**
+ * opencv.js leaves its runtime object behind as the global `Module`, and that
+ * object has a `then` which resolves to itself. MediaPipe's loader picks up a
+ * global `Module` as its own and awaits it, which never ends: the page froze
+ * for good whenever OpenCV finished loading first (typically on a repeat
+ * visit, from the cache). Runs in the script's load event, before any other
+ * code can see the object.
+ */
+function detachOpenCvGlobals(): void {
+  if (window.Module === window.cv) window.Module = undefined;
+  delete window.cv.then;
+}
 
 /** Load the self-hosted OpenCV runtime without depending on a third-party CDN. */
 export function useOpenCV() {
@@ -23,6 +37,7 @@ export function useOpenCV() {
 
     const markReady = (): boolean => {
       if (!window.cv?.Mat) return false;
+      detachOpenCvGlobals();
       if (!cancelled) {
         setError(null);
         setIsReady(true);
