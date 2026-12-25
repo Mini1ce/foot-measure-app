@@ -22,8 +22,7 @@ const FAILURE_TEXT: Record<StillIssue, string> = {
   card: 'หาขอบบัตรไม่เจอ ใช้บัตรด้านที่มีสี วางให้ราบ แล้วอย่าให้มีอะไรบัง',
   'foot-not-found': 'หาเท้าไม่เจอ ถอดถุงเท้า พับขากางเกง และอย่าให้เงาบังเท้า',
   'foot-outside-guide': 'เท้าชิดขอบกรอบเกินไป ให้เท้าอยู่กลางกรอบ',
-  'heel-hidden': 'ขาบังส้นเท้า ยืดขาออกเล็กน้อย',
-  'no-wall': 'ไม่พบผนังหลังบัตร ให้ส้นเท้าและบัตรชิดผนังหรือขอบตู้',
+  'heel-hidden': 'ขาบังส้นเท้า ยืดขาออกเล็กน้อย ให้เห็นปลายส้น',
   'not-a-foot': 'ขนาดที่ได้ไม่เหมือนเท้า จัดเท้าและบัตรใหม่ให้อยู่ในกรอบ',
   error: 'วิเคราะห์ภาพไม่สำเร็จ',
 };
@@ -124,6 +123,7 @@ export default function MeasurePage() {
               onFootSideChange={setFootSide}
               opencvReady={opencvReady}
               footSegmenterReady={footSegmenterReady}
+              wallOptional
             />
           )}
 

@@ -188,6 +188,8 @@ export interface FrameAnalysisInput {
    * edge, but too slow for every live frame.
    */
   wholeCard?: boolean;
+  /** Keep this much foot outline past the card's wall-side edge, mm (see WallMeasurementContext). */
+  heelRoomMm?: number;
   /**
    * The card accepted on the previous live frame. It is followed (its
    * outline shifted with the image) instead of searched for when its patch
@@ -217,10 +219,12 @@ export const LEVEL_TILT_PRIOR: CameraTiltPrior = {
 export interface FrameAnalysis {
   cardDetection: CardDetectionResult;
   footContour: FootContourResult | null;
+  /** The card's wall-side edge and the camera, when the card is ready. */
+  wallContext: WallMeasurementContext | null;
   footOutsideGuide: boolean;
   /** Heel-against-wall frame whose heel can't be seen at the wall line. */
   heelHidden: boolean;
-  /** Open floor behind the card: no wall for the heel, so length cannot be measured. */
+  /** Open floor behind the card: nothing stops the heel at the card's edge. */
   noWall: boolean;
   wallCue: WallCue | null;
   /** The card outline was followed from input.cardFollow, not searched. */
@@ -311,6 +315,9 @@ function fitWholeCard(
     corners
   );
 }
+
+/** Heel end of the foot guide, as a share of its height: about 80 mm. */
+const LEG_ZONE_SHARE = 0.25;
 
 export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const { src, frameWidth, frameHeight, rois, segmentation } = input;
@@ -498,6 +505,7 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
           nominalFocalPx(frameWidth, frameHeight)
         ),
         edgeSource: input.refineToeEdge === false ? undefined : src,
+        heelRoomMm: input.heelRoomMm,
       }
     : null;
 
@@ -530,15 +538,24 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const roi = rois.footRoi;
   const margin = Math.max(4, Math.min(roi.width, roi.height) * 0.015);
   const checkedPoints = footContour?.measuredRegionPoints ?? footContour?.contourPoints ?? [];
+  // In a still, what touches the border next to the heel or past the card's
+  // edge is the leg. It changes neither the toe nor the ball of the foot.
+  const isLeg = (point: Point): boolean => {
+    if (!wall || !input.heelRoomMm) return false;
+    const [a, b] = wall.imageLine;
+    const lineY = a.y + ((b.y - a.y) * (point.x - a.x)) / (b.x - a.x);
+    return point.y > lineY - roi.height * LEG_ZONE_SHARE;
+  };
   const footOutsideGuide = !!footContour?.detected && checkedPoints.some(
     (point) =>
-      point.x <= roi.x + margin ||
-      point.y <= roi.y + margin ||
-      point.x >= roi.x + roi.width - margin ||
-      point.y >= roi.y + roi.height - margin
+      (point.x <= roi.x + margin ||
+        point.y <= roi.y + margin ||
+        point.x >= roi.x + roi.width - margin ||
+        point.y >= roi.y + roi.height - margin) &&
+      !isLeg(point)
   );
   const wallCue = wall && cardDetection.corners ? wallCueBehindCard(src, cardDetection.corners, wall.imageLine, footContour?.contourPoints ?? []) : null;
-  const noWall = isOpenFloorBehindCard(wallCue);
+  const noWall = isOpenFloorBehindCard(wallCue, input.heelRoomMm !== undefined);
   const heelHidden =
     !!footContour?.detected &&
     !!wall &&
@@ -557,6 +574,7 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   }
   return {
     cardDetection,
+    wallContext,
     footContour,
     footOutsideGuide,
     heelHidden,

@@ -28,8 +28,17 @@ export interface ValidationCapture {
 
 export interface PhotoCaptureInfo {
   trigger: 'auto' | 'manual';
-  /** Every analysed still: its length and width, or why it was not used. */
-  stills: { lengthMm: number | null; widthMm: number | null; issue: string | null }[];
+  /**
+   * Every analysed still: its length (from the card's wall-side edge) and
+   * width, or why it was not used, and where its heel ends past that edge.
+   */
+  stills: {
+    lengthMm: number | null;
+    widthMm: number | null;
+    issue: string | null;
+    heelMm?: number | null;
+    heelUnsure?: boolean;
+  }[];
   /** What the user moved on the review screen. */
   moved: ('card' | 'toe' | 'sides')[];
   /** The app's own answer before any correction (frame pixels, millimetres). */
@@ -39,6 +48,8 @@ export interface PhotoCaptureInfo {
   autoWidthMm: number | null;
   /** The toe edge the shown length runs to (frame pixels). */
   toe: Point | null;
+  /** The heel edge it runs from, as seen in the picture (frame pixels). */
+  heel?: Point | null;
   tiltDown: [number, number, number] | null;
 }
 

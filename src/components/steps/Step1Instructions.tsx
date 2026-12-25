@@ -11,7 +11,11 @@ interface Step1InstructionsProps {
   onFootSideChange: (side: FootSide) => void;
   opencvReady: boolean;
   footSegmenterReady: boolean;
+  /** Photo mode also measures without a wall, less precisely. */
+  wallOptional?: boolean;
 }
+
+const NO_WALL_NOTE = 'ถ้าไม่มีผนัง ให้ขอบล่างของบัตรอยู่แนวเดียวกับปลายส้น แต่ผลจะแม่นน้อยกว่า';
 
 const STEPS = [
   {
@@ -76,6 +80,7 @@ export function Step1Instructions({
   onFootSideChange,
   opencvReady,
   footSegmenterReady,
+  wallOptional = false,
 }: Step1InstructionsProps) {
   const isLoading = !opencvReady;
   // Server render assumes a phone, so the note appears only on a computer.
@@ -112,6 +117,9 @@ export function Step1Instructions({
             <div>
               <div className="text-sm font-semibold text-white">{title}</div>
               <div className="text-xs text-white/60 leading-relaxed">{desc}</div>
+              {wallOptional && index === 0 && (
+                <div className="mt-1 text-xs text-sky-300/80 leading-relaxed">{NO_WALL_NOTE}</div>
+              )}
             </div>
           </li>
         ))}

@@ -4,7 +4,7 @@ import type { ReviewStill } from '@/hooks/usePhotoCapture';
 import type { PhotoCaptureInfo, ValidationCapture } from '@/lib/validation/store';
 import { captureFromCanvas } from '@/lib/validation/capture';
 import { buildMeasurementResultFromMillimeters, combineLengthUncertainty } from '@/lib/calculations/dimensions';
-import { CAPTURE_SETUP_SIGMA_MM } from '@/constants';
+import { CAPTURE_FREE_HEEL_SIGMA_MM, CAPTURE_SETUP_SIGMA_MM } from '@/constants';
 import { withCardCorners } from '@/lib/opencv/cardDetector';
 import { measureMarks, type Agreement, type MarkedMeasurement, type Marks, type StillResult } from './stills';
 
@@ -22,7 +22,13 @@ const MOVED_TOE_SIGMA_MM = 1.5;
 const FITTED_TILT_SIGMA_RAD = (1.5 * Math.PI) / 180;
 
 /** Measure the still again with the marks where the user left them. */
-export function remeasureStill(still: ReviewStill, marks: Marks, moved: MovedMark[]): MarkedMeasurement | null {
+export function remeasureStill(
+  still: ReviewStill,
+  marks: Marks,
+  moved: MovedMark[],
+  /** The heel was found past the card: measure from there, not from the card's edge. */
+  heelPastCard: boolean
+): MarkedMeasurement | null {
   const { frameWidth, frameHeight } = still;
   const down = still.result.card.down;
   const canvas = document.createElement('canvas');
@@ -43,7 +49,8 @@ export function remeasureStill(still: ReviewStill, marks: Marks, moved: MovedMar
       },
       marks,
       moved.includes('toe'),
-      still.result.foot !== null && !moved.includes('sides')
+      still.result.foot !== null && !moved.includes('sides'),
+      heelPastCard
     );
   } catch (error) {
     console.warn('[Photo] re-measure failed:', error);
@@ -60,7 +67,9 @@ export function photoResult(
   still: ReviewStill,
   agreement: Agreement | null,
   marked: MarkedMeasurement | null,
-  moved: MovedMark[]
+  moved: MovedMark[],
+  /** Nothing showed that the heel is where the heel line is. */
+  heelUnsure: boolean
 ): MeasurementResult | null {
   const byHand = moved.length > 0;
   const lengthMm = byHand ? marked?.lengthMm : agreement?.lengthMm;
@@ -82,9 +91,13 @@ export function photoResult(
       spread,
       CAPTURE_SETUP_SIGMA_MM,
       moved.includes('card') ? MOVED_CARD_SIGMA_MM : 0,
-      moved.includes('toe') ? MOVED_TOE_SIGMA_MM : 0
+      moved.includes('toe') ? MOVED_TOE_SIGMA_MM : 0,
+      heelUnsure ? CAPTURE_FREE_HEEL_SIGMA_MM : 0
     ),
-    warnings: byHand ? ['ระบุจุดเอง ผลเป็นค่าประมาณ'] : [],
+    warnings: [
+      ...(byHand ? ['ระบุจุดเอง ผลเป็นค่าประมาณ'] : []),
+      ...(heelUnsure ? ['ส้นเท้าไม่ได้ชิดผนัง ผลอาจคลาดได้ราว 1 ซม.'] : []),
+    ],
   });
 }
 
@@ -107,6 +120,7 @@ export function photoCaptureRecord(
   const capture = captureFromCanvas(still.canvas, byHand ? marked.foot : result.foot, card, still.rois);
   if (!capture) return null;
   const toe = byHand ? marked.toeEdge : result.toeEdge;
+  const { heel } = marks;
   const down = still.tiltPrior?.down;
   const photo: PhotoCaptureInfo = {
     trigger,
@@ -114,6 +128,8 @@ export function photoCaptureRecord(
       lengthMm: item.lengthMm || null,
       widthMm: item.widthMm || null,
       issue: item.issue,
+      heelMm: item.heelMm,
+      heelUnsure: item.heelUnsure,
     })),
     moved,
     autoCardCorners: result.card.corners?.map(full) ?? null,
@@ -121,6 +137,7 @@ export function photoCaptureRecord(
     autoLengthMm: result.lengthMm || null,
     autoWidthMm: result.widthMm || null,
     toe: toe ? full(toe) : null,
+    heel: heel ? full(heel) : null,
     tiltDown: down ? [down[0], down[1], down[2]] : null,
   };
   return { ...capture, photo };
