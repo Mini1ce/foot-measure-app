@@ -17,10 +17,13 @@ function percentage(value: number): string {
 export function GuideOverlay({
   mirrored = false,
   lineReady = false,
+  wallOptional = false,
 }: {
   mirrored?: boolean;
   /** Photo mode: the foot and card sit on the wall line, shown in green. */
   lineReady?: boolean;
+  /** Photo mode: the line marks the heel's end, with or without a wall there. */
+  wallOptional?: boolean;
 }) {
   const footX = mirrored ? 1 - FOOT_GUIDE_RECT.x - FOOT_GUIDE_RECT.width : FOOT_GUIDE_RECT.x;
   const cardX = mirrored ? 1 - CARD_GUIDE_LAYOUT.x - CARD_GUIDE_LAYOUT.width : CARD_GUIDE_LAYOUT.x;
@@ -71,7 +74,7 @@ export function GuideOverlay({
           className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-emerald-500/90 px-2 py-0.5 text-[9px] font-bold text-white"
           style={{ bottom: `calc(${100 / CARD_ASPECT_RATIO}% + 4px)` }}
         >
-          บัตร: ขอบยาวแนบผนังไม่มีช่อง
+          {wallOptional ? 'บัตร: ขอบล่างทับเส้นฟ้า' : 'บัตร: ขอบยาวแนบผนังไม่มีช่อง'}
         </div>
       </div>
 
@@ -81,7 +84,7 @@ export function GuideOverlay({
         style={{ top: percentage(FOOT_GUIDE_RECT.y + FOOT_GUIDE_RECT.height) }}
       >
         <div className={`absolute ${mirrored ? 'right-2' : 'left-2'} top-0.5 whitespace-nowrap rounded ${lineReady ? 'bg-emerald-500/90' : 'bg-sky-500/85'} px-1.5 py-0.5 text-[9px] font-bold text-white`}>
-          ผนัง: ส้นเท้าและบัตรชิดเส้นนี้
+          {wallOptional ? 'ปลายส้นเท้าและขอบล่างของบัตรอยู่ที่เส้นนี้' : 'ผนัง: ส้นเท้าและบัตรชิดเส้นนี้'}
         </div>
       </div>
 

@@ -626,17 +626,129 @@ export function outlineToePoint(points: Point[], homography: HomographyTransform
   return best;
 }
 
-/** Foot length from the wall to a toe edge marked in the picture. */
+/** Foot length from the heel to a toe edge marked in the picture. */
 export function markedLengthMm(
   toe: Point,
   homography: HomographyTransform,
   wall: WallReference,
-  camera: CameraCenter | null
+  camera: CameraCenter | null,
+  /** The heel's end, mm from the card's wall-side edge (negative: past it). */
+  heelMm = 0
 ): number | null {
   const plane = transformPoint(homography, toe);
   if (!plane) return null;
   const { major } = inWallFrame(removeParallax(plane, camera, TOE_TIP_EDGE_HEIGHT_MM), wall);
-  return major > 0 ? major : null;
+  return major > heelMm ? major - heelMm : null;
+}
+
+/**
+ * The back of the heel bulges out above the floor, so in the picture it ends
+ * past the point it really reaches. Fitted with the arc below on 37 real
+ * frames with the heel at a wall and 7 without one (2026-12-25, one person):
+ * scatter 3.6 mm (1 sigma), every frame without a wall within 6 mm.
+ */
+export const HEEL_EDGE_HEIGHT_MM = 20;
+/** Radius of the back of the heel; 28 to 45 mm fit about equally well. */
+const HEEL_RADIUS_MM = 36;
+/** The part of the heel's curve that is used: this far turned from the foot's side. */
+const HEEL_ARC_DEG = [35, 70];
+
+/** Where a heel edge seen in the picture really ends, mm from the card's wall-side edge. */
+export function heelPositionMm(
+  heel: Point,
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): number | null {
+  const plane = transformPoint(homography, heel);
+  return plane && inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall).major;
+}
+
+/** The reverse: the picture point where a heel ending `heelMm` from the card edge shows its end, in line with `near`. */
+export function heelImagePoint(
+  heelMm: number,
+  near: Point,
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): Point | null {
+  const inverse = invertHomography(homography);
+  const plane = transformPoint(homography, near);
+  if (!inverse || !plane) return null;
+  const offset = heelMm - inWallFrame(plane, wall).major;
+  const x = plane.x + wall.planeNormal.x * offset;
+  const y = plane.y + wall.planeNormal.y * offset;
+  if (!camera || camera.height <= HEEL_EDGE_HEIGHT_MM * 2) return transformPoint(inverse, { x, y });
+  const stretch = camera.height / (camera.height - HEEL_EDGE_HEIGHT_MM);
+  return transformPoint(inverse, { x: camera.x + (x - camera.x) * stretch, y: camera.y + (y - camera.y) * stretch });
+}
+
+/**
+ * Where the outline's heel really ends, mm from the card's wall-side edge
+ * (negative: past it). From above the leg hides the heel's end and the
+ * outline runs on into the leg, so this follows only the side toward the
+ * card, where the heel is in plain view: every point of its curve says where
+ * a round heel ends, however the foot is turned. Null when no curve shows.
+ */
+export function visibleHeelMm(
+  points: Point[],
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): number | null {
+  const [wallA, wallB] = wall.planeLine;
+  const cardLength = distance(wallA, wallB);
+  const outline: { major: number; minor: number }[] = [];
+  let middle = 0;
+  for (const point of points) {
+    const plane = transformPoint(homography, point);
+    if (!plane) return null;
+    outline.push(inWallFrame(plane, wall));
+    middle += outline[outline.length - 1].minor / points.length;
+  }
+  // The card lies at 0..cardLength along the wall line.
+  const towardCard = middle < cardLength / 2 ? 1 : -1;
+  /** The outline's edge on the card's side, this far from the card's edge. */
+  const side = (major: number): number | null => {
+    let edge = -Infinity;
+    for (let index = 0; index < outline.length; index++) {
+      const a = outline[index];
+      const b = outline[(index + 1) % outline.length];
+      if ((a.major <= major) === (b.major <= major)) continue;
+      const minor = a.minor + ((major - a.major) / (b.major - a.major)) * (b.minor - a.minor);
+      edge = Math.max(edge, towardCard * minor);
+    }
+    return edge === -Infinity ? null : edge;
+  };
+  // Start at the widest point of the heel and walk toward the wall.
+  let widest = -Infinity;
+  let start = 0;
+  for (let major = -5; major <= 55; major++) {
+    const edge = side(major);
+    if (edge !== null && edge > widest) {
+      widest = edge;
+      start = major;
+    }
+  }
+  const [from, to] = HEEL_ARC_DEG.map((degrees) => (degrees * Math.PI) / 180);
+  const ends: number[] = [];
+  for (let major = start + 10; major >= -55; major--) {
+    const ahead = side(major + 3);
+    const behind = side(major - 3);
+    if (ahead === null || behind === null) break;
+    const turned = Math.atan2(ahead - behind, 6);
+    if (turned >= from && turned <= to) ends.push(major - HEEL_RADIUS_MM * (1 - Math.sin(turned)));
+    // The curve straightens out again where the leg begins.
+    else if (ends.length > 0 && turned < from) break;
+  }
+  if (ends.length < 3) return null;
+  const end = ends.sort((a, b) => a - b)[ends.length >> 1];
+  const along = { x: (wallB.x - wallA.x) / cardLength, y: (wallB.y - wallA.y) / cardLength };
+  const plane = {
+    x: wallA.x + along.x * middle + wall.planeNormal.x * end,
+    y: wallA.y + along.y * middle + wall.planeNormal.y * end,
+  };
+  return inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall).major;
 }
 
 /** Foot width between two side edges marked in the picture, measured along the wall. */

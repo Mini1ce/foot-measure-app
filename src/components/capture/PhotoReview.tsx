@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import type { MeasurementResult, Point } from '@/types';
 import type { BurstOutcome } from '@/hooks/usePhotoCapture';
 import type { ValidationCapture } from '@/lib/validation/store';
-import type { MarkedMeasurement, Marks } from '@/lib/capture/stills';
+import { heelLineMm, heelMark, type MarkedMeasurement, type Marks } from '@/lib/capture/stills';
 import { photoCaptureRecord, photoResult, remeasureStill, type MovedMark } from '@/lib/capture/remeasure';
 
 type Reviewable = Exclude<BurstOutcome, { kind: 'failed' }>;
@@ -53,10 +53,17 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
   const { frameWidth, frameHeight, rois, result } = still;
   const agreement = outcome.kind === 'agreed' ? outcome.agreement : null;
   const needsFoot = outcome.kind === 'mark-foot';
+  // The heel line: at the card's edge, or past it when the heel is seen there.
+  const heelMm = agreement?.heelMm ?? heelLineMm([result]);
+  const heelUnsure = agreement?.heelUnsure ?? result.heelUnsure;
 
   const [marks, setMarks] = useState<Marks>(() => ({
     cardCorners: result.card.corners ?? [],
     toe: needsFoot ? null : result.toeEdge,
+    heel: heelMark(result.card, result.foot, heelMm, frameWidth, frameHeight, {
+      x: rois.footGuide.x + rois.footGuide.width / 2,
+      y: rois.footGuide.y + rois.footGuide.height,
+    }),
     sides: null,
   }));
   const [firstSide, setFirstSide] = useState<Point | null>(null);
@@ -84,22 +91,22 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
   }, [still]);
 
   const measurement = useMemo(
-    () => photoResult(still, agreement, marked, moved),
-    [still, agreement, marked, moved]
+    () => photoResult(still, agreement, marked, moved, heelUnsure),
+    [still, agreement, marked, moved, heelUnsure]
   );
 
   const commit = (nextMarks: Marks, changed: MovedMark) => {
     const nextMoved = moved.includes(changed) ? moved : [...moved, changed];
     setMarks(nextMarks);
     setMoved(nextMoved);
-    setMarked(remeasureStill(still, nextMarks, nextMoved));
+    setMarked(remeasureStill(still, nextMarks, nextMoved, heelMm !== 0));
   };
 
   // What was visible while aiming: the guides, down to a little past the wall.
   const guide = rois.footGuide;
   const full: Box = useMemo(() => {
     const top = Math.max(0, guide.y - guide.height * 0.06);
-    const bottom = Math.min(frameHeight, guide.y + guide.height * 1.1);
+    const bottom = Math.min(frameHeight, guide.y + guide.height * 1.14);
     return { x: 0, y: top, width: frameWidth, height: bottom - top };
   }, [guide, frameWidth, frameHeight]);
   // Zoomed views are fixed while editing, so the picture never slides under the finger.
@@ -185,12 +192,11 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
     grabRef.current = null;
     setDragging(null);
     if (view === 'sides' && !marks.sides) return;
-    commit(marks, view === 'card' ? 'card' : view === 'toe' ? 'toe' : 'sides');
+    if (view !== 'all') commit(marks, view);
   };
 
   const agreeing = agreement?.members.length ?? 0;
   const byHand = moved.length > 0;
-  const outline = byHand ? marked?.foot?.contourPoints : result.foot?.contourPoints;
   // Unless the user placed it, the toe point follows the outline.
   const toe = moved.includes('toe') ? marks.toe : (byHand ? marked?.toeEdge : null) ?? marks.toe;
   const wall = marks.cardCorners.length === 4 ? wallEdge(marks.cardCorners) : null;
@@ -200,7 +206,13 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
     const slope = wallAngle.y / wallAngle.x;
     return { x1: 0, y1: point.y - slope * point.x + 0.5, x2: frameWidth, y2: point.y + slope * (frameWidth - point.x) + 0.5 };
   };
-  const wallLine = wall && lineThrough(wall[0]);
+  const heelLine = marks.heel && lineThrough(marks.heel);
+  // The outline runs a little down the leg; what is past the heel line does not count.
+  const outline = (byHand ? marked?.foot?.contourPoints : result.foot?.contourPoints)?.map((point) => {
+    if (!heelLine) return point;
+    const end = heelLine.y1 - 0.5 + ((heelLine.y2 - heelLine.y1) * point.x) / frameWidth;
+    return point.y > end ? { x: point.x, y: end } : point;
+  });
   const toeLine = toe && lineThrough(toe);
   const unit = box.width / 360;
   const active = dragging !== null ? handles[dragging] : null;
@@ -219,7 +231,11 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
             ? 'ยังระบุจุดไม่ครบ'
             : byHand && !measurement
               ? 'จุดที่ระบุยังวัดเป็นเท้าไม่ได้ เช็กมุมบัตรและจุดบนเท้าอีกครั้ง หรือถ่ายใหม่'
-              : 'เส้นชมพูต้องตรงปลายนิ้ว และกรอบเขียวต้องพอดีบัตร';
+              : heelUnsure
+                ? heelMm === 0
+                  ? 'ไม่เห็นปลายส้นชัด ถ้าส้นเลยเส้นฟ้าออกไป ให้ยืดขาออกเล็กน้อยแล้วถ่ายใหม่'
+                  : 'ส้นเท้าไม่ได้ชิดผนัง เช็กว่าเส้นฟ้าอยู่ที่ปลายส้น ถ้าไม่ตรงให้ถ่ายใหม่'
+                : 'เส้นแดงต้องตรงปลายนิ้ว เส้นฟ้าต้องตรงปลายส้น และกรอบเขียวต้องพอดีบัตร';
 
   const confirm = () => {
     if (!measurement) return;
@@ -245,7 +261,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
           className="block w-full select-none"
           style={{ aspectRatio: `${box.width} / ${box.height}`, touchAction: view === 'all' ? 'auto' : 'none' }}
           role="img"
-          aria-label="ภาพที่ถ่าย พร้อมกรอบบัตร แนวผนัง และปลายนิ้วเท้า"
+          aria-label="ภาพที่ถ่าย พร้อมกรอบบัตร ปลายส้น และปลายนิ้วเท้า"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -255,13 +271,13 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
           {view !== 'card' && outline && outline.length > 2 && (
             <polygon points={pathOf(outline)} fill="rgba(129,140,248,0.12)" stroke="#a5b4fc" strokeWidth={1.5 * unit} />
           )}
-          {wallLine && <line {...wallLine} stroke="#38bdf8" strokeWidth={1.5 * unit} />}
-          {toeLine && view !== 'card' && <line {...toeLine} stroke="#f472b6" strokeWidth={1.5 * unit} />}
+          {heelLine && view !== 'card' && <line {...heelLine} stroke="#38bdf8" strokeWidth={2 * unit} />}
+          {toeLine && view !== 'card' && <line {...toeLine} stroke="#ef4444" strokeWidth={2 * unit} />}
           <polygon points={pathOf(marks.cardCorners)} fill="none" stroke="#34d399" strokeWidth={1.5 * unit} />
           {handles.map((handle, index) => (
             <g key={index} transform={`translate(${handle.x + 0.5} ${handle.y + 0.5}) scale(${unit})`}>
               <circle r={13} fill="rgba(0,0,0,0.25)" stroke="white" strokeWidth={2} />
-              <path d="M-5 0H5M0 -5V5" stroke={view === 'card' ? '#34d399' : '#f472b6'} strokeWidth={1.5} />
+              <path d="M-5 0H5M0 -5V5" stroke={view === 'card' ? '#34d399' : '#ef4444'} strokeWidth={1.5} />
             </g>
           ))}
         </svg>
@@ -275,7 +291,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
             {view === 'card' && <polygon points={pathOf(marks.cardCorners)} fill="none" stroke="#34d399" strokeWidth={0.4} />}
             <path
               d={`M${active.x - 4.5} ${active.y + 0.5}h10M${active.x + 0.5} ${active.y - 4.5}v10`}
-              stroke="#f472b6"
+              stroke="#ef4444"
               strokeWidth={0.5}
             />
           </svg>

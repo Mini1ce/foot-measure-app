@@ -27,7 +27,7 @@ function hintText(hint: AimHint, torchAvailable: boolean): string {
     case 'camera-tilted': return 'ถือมือถือให้ขนานกับพื้น';
     case 'low-light': return torchAvailable ? 'แสงน้อยไป กดปุ่มไฟแฟลชมุมขวาบน หรือเปิดไฟห้อง' : 'แสงน้อยไป เปิดไฟเพิ่ม';
     case 'move-to-toes': return 'เลื่อนมือถือไปทางปลายเท้า ให้ขอบล่างของบัตรทับเส้นฟ้า';
-    case 'move-to-wall': return 'เลื่อนมือถือเข้าหาผนัง ให้ขอบล่างของบัตรทับเส้นฟ้า';
+    case 'move-to-wall': return 'เลื่อนมือถือไปทางส้นเท้า ให้ขอบล่างของบัตรทับเส้นฟ้า';
     case 'card-too-small': return 'บัตรเล็กไป ลดมือถือลงอีกนิด';
     case 'card-too-large': return 'ใกล้ไป ยกมือถือขึ้นอีกนิด';
     case 'card-occluded': return 'มีอะไรบังบัตรอยู่ เอานิ้วหรือเท้าออกจากบัตร';
@@ -36,7 +36,7 @@ function hintText(hint: AimHint, torchAvailable: boolean): string {
     case 'foot-outside-guide': return 'ปลายเท้าหลุดกรอบ เลื่อนมือถือให้เห็นเท้าทั้งข้าง';
     case 'heel-hidden': return 'ไม่เห็นส้นเท้า ยืดขาออกเล็กน้อย ให้ส้นอยู่ที่เส้นฟ้า';
     case 'foot-not-found': return 'ยังจับเท้าไม่ได้ ถอดถุงเท้า พับขากางเกง และอย่าให้เงาบังเท้า';
-    default: return 'ยังจับขอบบัตรไม่ได้ วางบัตรให้ราบ แนบผนัง';
+    default: return 'ยังจับขอบบัตรไม่ได้ วางบัตรให้ราบกับพื้น หงายด้านที่มีสี';
   }
 }
 
@@ -58,7 +58,7 @@ export function PhotoAim({
         className="relative w-full rounded-2xl overflow-hidden bg-black border border-white/10 shadow-2xl shadow-black/50 aspect-[3/4] sm:aspect-[4/3]"
       >
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover" playsInline muted autoPlay />
-        <GuideOverlay mirrored={mirrored} lineReady={aim.line} />
+        <GuideOverlay mirrored={mirrored} lineReady={aim.line} wallOptional />
         {onToggleTorch && (
           <button
             onClick={onToggleTorch}

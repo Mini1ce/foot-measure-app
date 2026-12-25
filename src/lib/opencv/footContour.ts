@@ -15,7 +15,7 @@ import {
 } from '@/lib/calculations/footGeometry';
 import { transformPoint } from '@/lib/calculations/homography';
 import { refineToeEdge, type ToeEdgeRefinement } from '@/lib/opencv/toeEdgeRefiner';
-import { clamp, clamp01, upperMedian } from '@/lib/math';
+import { clamp, clamp01, distance, upperMedian } from '@/lib/math';
 
 declare const cv: any;
 
@@ -46,6 +46,11 @@ export interface WallMeasurementContext {
    * image's own sub-pixel skin/floor edge. Omit to trust the mask as is.
    */
   edgeSource?: any;
+  /**
+   * Keep this much of the outline past the wall line (mm), to see a heel that
+   * reaches past the card's edge. 0 cuts at the line.
+   */
+  heelRoomMm?: number;
 }
 
 /** A heel further than this from the wall line is not "against the wall". */
@@ -271,7 +276,8 @@ function clipBeyondWall(
   mask: any,
   wall: WallReference,
   roiX: number,
-  roiY: number
+  roiY: number,
+  roomMm = 0
 ): void {
   const [a, b] = wall.imageLine;
   const side = (x: number, y: number) => (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
@@ -282,7 +288,8 @@ function clipBeyondWall(
   const rows = mask.rows as number;
   const dx = b.x - a.x;
   const dy = b.y - a.y;
-  const limit = -0.5 * Math.hypot(dx, dy);
+  const pxPerMm = Math.hypot(dx, dy) / distance(wall.planeLine[0], wall.planeLine[1]);
+  const limit = -(0.5 + roomMm * pxPerMm) * Math.hypot(dx, dy);
   // Same arithmetic as side(), with the OpenCV size and pixel reads hoisted
   // out of the loop: they cross into WebAssembly on every access.
   for (let y = 0; y < rows; y++) {
@@ -732,7 +739,7 @@ export function detectFootContourFromModelMask(
     binaryFloat.convertTo(binary, cv.CV_8U);
     cleaned = cleanMask(binary);
     excludeCardBounds(cleaned, cardCorners, roiX, roiY);
-    if (wallContext) clipBeyondWall(cleaned, wallContext.wall, roiX, roiY);
+    if (wallContext) clipBeyondWall(cleaned, wallContext.wall, roiX, roiY, wallContext.heelRoomMm);
     best = findBestFootCandidate(
       cleaned,
       0.16,

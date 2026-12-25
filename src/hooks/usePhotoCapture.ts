@@ -10,6 +10,7 @@ import {
   CAPTURE_CHECK_VALID_MS,
   CAPTURE_CARD_GUIDE_CHANGES,
   CAPTURE_MIN_AGREEING,
+  CAPTURE_HEEL_ROOM,
   CAPTURE_HINT_AFTER_MS,
   CAPTURE_MANUAL_BUTTON_AFTER_MS,
   CAPTURE_MANUAL_WAIT_MS,
@@ -34,6 +35,7 @@ import {
   analysisFrameSize,
   analyzeFrame,
   cardSourceRegion,
+  clampRoiToFrame,
   computeFrameRois,
   type FrameRois,
   type FrameSegmentation,
@@ -218,9 +220,17 @@ export function usePhotoCapture({
     let startedAt: number | null = null;
     let nextCheckAt = 0;
     let checkFootNext = true;
+    /** Card turns in a row that did not end in a confirmed card. */
+    let cardMisses = 0;
     let foot: { aim: FootAim; at: number } | null = null;
     let card: { ok: boolean; guidance: GuidanceCode | null; lineOffset: number | null; at: number; confirmed: boolean } | null = null;
     let lowLight = false;
+    let footTook = 0;
+    let cardTook = 0;
+    // Foot and card are checked in turns, so on a slow phone one result is
+    // already old when the other arrives. A result stays good for longer
+    // there; otherwise the two are never fresh together and nothing shoots.
+    const validFor = () => CAPTURE_CHECK_VALID_MS + 2 * Math.max(footTook, cardTook);
 
     const geometry = (video: HTMLVideoElement) => {
       const { width, height, scale } = analysisFrameSize(video.videoWidth, video.videoHeight);
@@ -237,7 +247,10 @@ export function usePhotoCapture({
       if (!context) return;
       context.drawImage(video, 0, 0, width, height);
       const segment = callbacks.current.segmentFoot;
-      if (checkFootNext && segment) {
+      const footTurn = checkFootNext && !!segment;
+      // Flipped first, so that a check that throws does not take the next turn too.
+      checkFootNext = !checkFootNext;
+      if (footTurn && segment) {
         const prepared = prepareFootSegmenterInput(work, segmenterInput, rois.footRoi, width, height);
         const mask = prepared && segment(prepared.canvas, performance.now());
         foot = { aim: prepared && mask ? footAim(mask, prepared.placement) : 'not-found', at: performance.now() };
@@ -246,24 +259,38 @@ export function usePhotoCapture({
         let cardSource: StillInput['cardSource'] = null;
         try {
           src = cv.imread(work);
+          // Like the stills: another search area each time, because one that
+          // fails on this card and floor keeps failing.
+          const change = CAPTURE_CARD_GUIDE_CHANGES[cardMisses % CAPTURE_CARD_GUIDE_CHANGES.length];
+          const cardRois = { ...rois, cardGuide: growGuide(rois.cardGuide, change) };
           const found = detectCard(src, width, height, {
-            guideRect: rois.cardGuide,
+            guideRect: cardRois.cardGuide,
             throttleColourSearch: true,
             longEdgeAcross: true,
           });
           const seen = cardAim(found, rois.footGuide);
-          const footReady = foot?.aim === 'ok' && performance.now() - foot.at <= CAPTURE_CHECK_VALID_MS;
-          if (seen.ok && footReady && level && onWallLine(seen.lineOffset)) {
+          const footReady = foot?.aim === 'ok' && performance.now() - foot.at <= validFor();
+          const askAnyway = !seen.ok && cardMisses % 2 === 1;
+          cardMisses++;
+          if (footReady && level && (askAnyway || (seen.ok && onWallLine(seen.lineOffset)))) {
             // The quick search accepts about half of the outlines the
             // measurement then refuses, so the last word before shooting is
-            // the measurement's own card search.
-            cardSource = readCardSource(video, video.videoWidth, video.videoHeight, scale, rois);
+            // the measurement's own card search. It also finds cards the
+            // quick search keeps missing (white back on a light floor), so it
+            // is asked on every second miss too.
+            cardSource = readCardSource(video, video.videoWidth, video.videoHeight, scale, cardRois);
             const { cardDetection } = analyzeFrame({
-              src, frameWidth: width, frameHeight: height, rois, segmentation: null, cardSource,
+              src, frameWidth: width, frameHeight: height, rois: cardRois, segmentation: null, cardSource,
               tiltPrior: currentTiltPrior(width, height), wholeCard: true,
             });
-            card = { ...cardAim(cardDetection, rois.footGuide), at: performance.now(), confirmed: cardDetection.measurementReady };
-          } else if (seen.ok || !card?.ok || performance.now() - card.at > CAPTURE_CHECK_VALID_MS / 2) {
+            const confirmed = cardDetection.measurementReady;
+            if (confirmed) cardMisses = 0;
+            card = {
+              ...(confirmed || seen.ok ? cardAim(cardDetection, rois.footGuide) : seen),
+              at: performance.now(),
+              confirmed,
+            };
+          } else if (seen.ok || !card?.ok || performance.now() - card.at > validFor() / 2) {
             // (One missed frame does not undo a card seen a moment ago.)
             card = { ...seen, at: performance.now(), confirmed: false };
           }
@@ -272,7 +299,7 @@ export function usePhotoCapture({
           cardSource?.image.delete();
         }
       }
-      checkFootNext = !checkFootNext;
+      return footTurn;
     };
 
     const shoot = async (video: HTMLVideoElement, trigger: 'auto' | 'manual') => {
@@ -332,7 +359,12 @@ export function usePhotoCapture({
     const analyse = (
       still: Still, width: number, height: number, scale: number, rois: FrameRois, guideChange: number
     ): ReviewStill => {
-      const searchRois = { ...rois, cardGuide: growGuide(rois.cardGuide, guideChange) };
+      const { footRoi } = rois;
+      const stillRois: FrameRois = {
+        ...rois,
+        footRoi: clampRoiToFrame({ ...footRoi, height: footRoi.height * (1 + CAPTURE_HEEL_ROOM) }, width, height),
+      };
+      const searchRois = { ...stillRois, cardGuide: growGuide(rois.cardGuide, guideChange) };
       const frame = document.createElement('canvas');
       const modelInput = document.createElement('canvas');
       frame.width = width;
@@ -348,7 +380,7 @@ export function usePhotoCapture({
         src = cv.imread(frame);
         const segment = callbacks.current.segmentFoot;
         const prepared = segment
-          ? prepareFootSegmenterInput(frame, modelInput, rois.footRoi, width, height)
+          ? prepareFootSegmenterInput(frame, modelInput, stillRois.footRoi, width, height)
           : null;
         const mask = prepared && segment ? segment(prepared.canvas, performance.now()) : null;
         if (prepared && mask) segmentation = { mask, roi: prepared.roi, placement: prepared.placement };
@@ -365,7 +397,7 @@ export function usePhotoCapture({
             detected: false, confidence: 0, widthPx: 0, heightPx: 0, corners: null, ppm: 0, homography: null,
             measurementReady: false, quality: 'low', issue: 'not-found', edgeConsistency: 0, perspectiveScore: 0, areaRatio: 0,
           },
-          foot: null, toeEdge: null, lengthMm: 0, widthMm: 0, confidence: 0,
+          foot: null, toeEdge: null, lengthMm: 0, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: false,
         };
       } finally {
         src?.delete();
@@ -374,7 +406,7 @@ export function usePhotoCapture({
         releaseCanvas(modelInput);
       }
       return {
-        canvas: still.canvas, frameWidth: width, frameHeight: height, rois, segmentation, tiltPrior: still.tiltPrior, result,
+        canvas: still.canvas, frameWidth: width, frameHeight: height, rois: stillRois, segmentation, tiltPrior: still.tiltPrior, result,
       };
     };
 
@@ -405,16 +437,19 @@ export function usePhotoCapture({
 
       if (now >= nextCheckAt) {
         const from = performance.now();
+        let footTurn: boolean | undefined;
         try {
-          runCheck(video, level);
+          footTurn = runCheck(video, level);
         } catch (error) {
           console.warn('[Photo] aim check failed:', error);
         }
         const took = performance.now() - from;
+        if (footTurn === true) footTook = took;
+        else if (footTurn === false) cardTook = took;
         nextCheckAt = performance.now() + Math.max(CAPTURE_AIM_MIN_INTERVAL_MS, took);
       }
 
-      const fresh = (at: number) => performance.now() - at <= CAPTURE_CHECK_VALID_MS;
+      const fresh = (at: number) => performance.now() - at <= validFor();
       const hasModel = callbacks.current.segmentFoot !== null;
       const footFresh = foot && fresh(foot.at) ? foot : null;
       const cardFresh = card && fresh(card.at) ? card : null;

@@ -48,6 +48,13 @@ export interface WallCue {
 const NO_WALL_MAX_COLOR_DIFF = 50;
 const NO_WALL_MAX_DARK_BAND = 35;
 /**
+ * Photo mode still measures without a wall, so its limits sit midway between
+ * the two groups (70 photos, 2026-12-25: open floor up to 54 / 40, a wall
+ * from 72 / 53) instead of close to open floor.
+ */
+const PHOTO_NO_WALL_MAX_COLOR_DIFF = 60;
+const PHOTO_NO_WALL_MAX_DARK_BAND = 45;
+/**
  * A floor line continuing this straight past the wall edge means open floor.
  * Replays: tiled floor without a wall 1.00; every frame with a wall <= 0.67
  * (most below 0.3, the rest from the shin's edge).
@@ -249,8 +256,11 @@ export function wallCueBehindCard(
   return { colorDiff, darkBand, floorLineSupport: lineSupport };
 }
 
-export function isOpenFloorBehindCard(cue: WallCue | null): boolean {
+export function isOpenFloorBehindCard(cue: WallCue | null, photo = false): boolean {
   if (!cue) return false;
   if (cue.floorLineSupport >= NO_WALL_MIN_LINE_SUPPORT) return true;
-  return cue.colorDiff < NO_WALL_MAX_COLOR_DIFF && cue.darkBand < NO_WALL_MAX_DARK_BAND;
+  return (
+    cue.colorDiff < (photo ? PHOTO_NO_WALL_MAX_COLOR_DIFF : NO_WALL_MAX_COLOR_DIFF) &&
+    cue.darkBand < (photo ? PHOTO_NO_WALL_MAX_DARK_BAND : NO_WALL_MAX_DARK_BAND)
+  );
 }

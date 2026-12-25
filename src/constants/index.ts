@@ -180,6 +180,26 @@ export const CAPTURE_BURST_FRAMES = 7;
  * On 33 simulated bursts from real frames (a foot of 266 mm), 22 were within 5 mm.
  */
 export const CAPTURE_SETUP_SIGMA_MM = 2.5;
+/**
+ * Stills look this much further down than the foot guide (share of its
+ * height), and keep this much outline past the card's edge, so that a heel
+ * reaching past the card is seen and not cut off.
+ */
+export const CAPTURE_HEEL_ROOM = 0.12;
+export const CAPTURE_HEEL_ROOM_MM = 48;
+/**
+ * Without a wall the heel is where the picture shows it, up to this far from
+ * the card's edge. (7 real frames: average length error 10.4 -> 3.0 mm.)
+ */
+export const CAPTURE_HEEL_SEARCH_MM = 30;
+/**
+ * With a wall behind the card, the card's edge marks the heel. Only a heel
+ * seen between these distances past it counts, as at a soft skirting; less is
+ * within the scatter, and more cannot be, with the wall there.
+ */
+export const CAPTURE_HEEL_INTO_WALL_MM = [6, 12];
+/** 1-sigma length error added when the heel is not held by a wall at the card's edge. */
+export const CAPTURE_FREE_HEEL_SIGMA_MM = 4;
 export const CAPTURE_BURST_INTERVAL_MS = 90;
 /** Frames blurrier than this share of the sharpest one are not analysed. */
 export const CAPTURE_MIN_RELATIVE_SHARPNESS = 0.6;

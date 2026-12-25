@@ -70,6 +70,10 @@ interface EdgeSample {
 const CORNER_INSET_MM = 4.5;
 /** Weakest colour step (levels over 2 px) that counts as an edge. */
 const MIN_EDGE_STEP = 3;
+/** Where to look for a floor line in line with a side, clear of the card itself. */
+const LINE_PAST_CORNER_MM = [5, 7, 9];
+/** Such a line differs at least this much (levels) from the floor on both sides of it. */
+const MIN_LINE_CONTRAST = 8;
 const COARSE_SAMPLES = 18;
 const FINE_SAMPLES = 36;
 /** Finished candidates that are aligned again with every sample. */
@@ -329,7 +333,8 @@ function medianColour(colours: Colour[]): Colour | null {
 /**
  * How well each side separates card from floor, 0-1. An outline on printed
  * artwork has card, not floor, just outside; one on a grout line has floor
- * just inside.
+ * just inside. A line that runs on past both of the card's corners is grout:
+ * the card may lie against it, but the outline must not take it in.
  */
 function sideQuality(corners: Point[], cardWidthMm: number, cardHeightMm: number, pixels: Pixels): number[] {
   const count = 30;
@@ -339,6 +344,25 @@ function sideQuality(corners: Point[], cardWidthMm: number, cardHeightMm: number
       ? null
       : pixels.channels.map((channel) => sample(channel, pixels.width, x, y)) as Colour
   );
+  /** Whether a thin floor line runs along a side, `mm` out from it, seen past both corners. */
+  const floorLineAt = (side: number, mm: number): boolean => {
+    const a = corners[side];
+    const b = corners[(side + 1) % 4];
+    const lengthMm = side % 2 ? cardHeightMm : cardWidthMm;
+    const alongX = (b.x - a.x) / lengthMm;
+    const alongY = (b.y - a.y) / lengthMm;
+    const beyond = (end: number, out: number): Colour | null => medianColour(
+      LINE_PAST_CORNER_MM.map((past) => {
+        const along = end === 0 ? -past : lengthMm + past;
+        return colourAt(a.x + alongX * along + alongY * out, a.y + alongY * along - alongX * out);
+      }).filter((colour): colour is Colour => colour !== null)
+    );
+    return [0, 1].every((end) => {
+      const line = beyond(end, mm);
+      const floors = [beyond(end, mm * 6), beyond(end, -mm * 4)];
+      return line !== null && floors.every((floor) => floor !== null && colourGap(line, floor) >= MIN_LINE_CONTRAST);
+    });
+  };
   const midY = (side: number) => (corners[side].y + corners[(side + 1) % 4].y) / 2;
   const wallSide = [0, 1, 2, 3].reduce((best, side) => (midY(side) > midY(best) ? side : best), 0);
   const rows = [0, 1, 2, 3].map((side) => {
@@ -357,6 +381,7 @@ function sideQuality(corners: Point[], cardWidthMm: number, cardHeightMm: number
         justOutside: at(0.45),
         justInside: at(-0.45),
         inside: [at(-1), at(-2.5), at(-4)],
+        strip: at(-2),
         floor: medianColour([at(3), at(4.5), at(6)].filter((colour): colour is Colour => colour !== null)),
       };
     });
@@ -377,6 +402,8 @@ function sideQuality(corners: Point[], cardWidthMm: number, cardHeightMm: number
   const around = rows.map((row, side) => (side === wallSide ? null : beside(row)));
   return rows.map((row, side) => {
     const others = around.filter((colour, other): colour is Colour => colour !== null && other !== side);
+    const lineOutside = side !== wallSide && floorLineAt(side, 1);
+    const lineInside = floorLineAt(side, -1);
     let total = 0;
     let seen = 0;
     row.forEach((entry, index) => {
@@ -385,7 +412,13 @@ function sideQuality(corners: Point[], cardWidthMm: number, cardHeightMm: number
       if (!floor || !entry.outside || !entry.justOutside || !entry.justInside || !inside) return;
       seen++;
       const step = Math.min(1, Math.max(colourGap(entry.justOutside, entry.justInside), colourGap(inside, entry.outside) * 0.7) / 9);
-      const floorOutside = Math.exp(-((colourGap(entry.outside, floor) / (side === wallSide ? 16 : 6)) ** 2));
+      const card = deeper[deeper.length - 1];
+      if (lineInside && card && entry.strip
+        && Math.min(colourGap(inside, card), colourGap(entry.strip, card)) >= MIN_LINE_CONTRAST) return;
+      // Against a line the floor check says nothing, so the card must start right here.
+      const floorOutside = lineOutside
+        ? (card && colourGap(inside, card) < colourGap(inside, entry.outside) ? 1 : 0)
+        : Math.exp(-((colourGap(entry.outside, floor) / (side === wallSide ? 16 : 6)) ** 2));
       const cardInside = Math.min(1,
         Math.max(...[inside, ...deeper].map((colour) => (
           colour ? Math.min(colourGap(colour, floor), ...others.map((other) => colourGap(colour, other))) : 0
