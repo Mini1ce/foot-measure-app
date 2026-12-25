@@ -38,6 +38,8 @@ export interface CardDetectionResult {
   edgeConsistency: number;
   perspectiveScore: number;
   areaRatio: number;
+  /** Floor direction in camera axes, when the whole outline was fitted. */
+  down?: [number, number, number];
 }
 
 export interface Point {

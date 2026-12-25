@@ -380,11 +380,13 @@ export const BALL_EDGE_HEIGHT_MM = 18;
  * widths (2026-12-16). With a fixed 18 mm, width read +2 mm with the phone
  * over the foot and up to +20 mm with it ~14 cm to the side (card-beside-foot
  * framing puts it there); with this term, all frames read within ±3 mm
- * except one whose card scale was also off. The synthetic foot in
+ * except one whose card scale was also off. Refitted 2026-12-25 (120 to 90)
+ * on 35 frames with whole-card outlines and a 107 mm ruler width: the mean
+ * error went from -2.7 mm to about 0. The synthetic foot in
  * scripts/accuracy-sim.cjs does not show this effect, so the cause is not
  * settled; re-check on new feet and phones.
  */
-export const BALL_EDGE_HEIGHT_PER_SLOPE_MM = 120;
+export const BALL_EDGE_HEIGHT_PER_SLOPE_MM = 90;
 export const BALL_EDGE_MAX_HEIGHT_MM = 60;
 
 function ballEdgeHeight(point: Point, outward: Point, camera: CameraCenter | null): number {

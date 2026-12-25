@@ -260,7 +260,7 @@ export function usePhotoCapture({
             cardSource = readCardSource(video, video.videoWidth, video.videoHeight, scale, rois);
             const { cardDetection } = analyzeFrame({
               src, frameWidth: width, frameHeight: height, rois, segmentation: null, cardSource,
-              tiltPrior: currentTiltPrior(width, height),
+              tiltPrior: currentTiltPrior(width, height), wholeCard: true,
             });
             card = { ...cardAim(cardDetection, rois.footGuide), at: performance.now(), confirmed: cardDetection.measurementReady };
           } else if (seen.ok || !card?.ok || performance.now() - card.at > CAPTURE_CHECK_VALID_MS / 2) {
