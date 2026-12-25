@@ -91,6 +91,15 @@ export const SHOE_SIZE_LENGTH_GRACE_MM = 1.0;
 // (the app asks for a straight-down shot), within this 1-sigma tilt. The
 // card's own foreshortening is too weak a tilt cue to extrapolate 250 mm.
 export const CAMERA_LEVEL_PRIOR_SIGMA_DEG = 3;
+/**
+ * The same assumption when the whole card outline is fitted at once: about
+ * 140 edge points show the tilt far better than four corners do. On frames
+ * with a gravity reading, people held the phone 4-11 degrees off level, and
+ * the outline alone agreed with the sensor within about 1 degree on most.
+ */
+export const CARD_POSE_LEVEL_SIGMA_DEG = 6;
+/** Whole-card outlines scoring less than this are not trusted (see cardPose.ts). */
+export const CARD_POSE_MIN_SCORE = 0.8;
 
 /**
  * Heel-against-wall length runs from the wall line to the toe, so it is only
@@ -165,6 +174,12 @@ export const CAPTURE_AIM_MIN_INTERVAL_MS = 250;
 /** Movement between two video samples (share of the frame width) that still counts as still. */
 export const CAPTURE_MAX_MOTION = 0.006;
 export const CAPTURE_BURST_FRAMES = 7;
+/**
+ * 1-sigma length error the stills of one burst share, so their agreement
+ * cannot show it: a card or heel not quite at the wall, a soft wall, tilt.
+ * On 33 simulated bursts from real frames (a foot of 266 mm), 22 were within 5 mm.
+ */
+export const CAPTURE_SETUP_SIGMA_MM = 2.5;
 export const CAPTURE_BURST_INTERVAL_MS = 90;
 /** Frames blurrier than this share of the sharpest one are not analysed. */
 export const CAPTURE_MIN_RELATIVE_SHARPNESS = 0.6;

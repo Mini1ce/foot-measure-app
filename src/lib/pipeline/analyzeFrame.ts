@@ -37,6 +37,8 @@ import {
   calculateObjectCoverGeometry,
   displayRectToSource,
 } from '@/lib/camera/objectCover';
+import { fitCardPose } from '@/lib/opencv/cardPose';
+import { clamp01 } from '@/lib/math';
 import { isValidPPM } from '@/lib/calculations/dimensions';
 import {
   createCardHomography,
@@ -50,6 +52,9 @@ import {
   CAMERA_LEVEL_PRIOR_SIGMA_DEG,
   CARD_CAMERA_FIT_MAX_RMS_PX,
   CARD_CONFIDENCE_THRESHOLD,
+  CARD_MAX_MEASUREMENT_AREA_RATIO,
+  CARD_POSE_LEVEL_SIGMA_DEG,
+  CARD_POSE_MIN_SCORE,
   CARD_MIN_MEASUREMENT_AREA_RATIO,
   FOOT_SEGMENTER_THRESHOLD,
   HEEL_VISIBLE_MAX_GAP_MM,
@@ -179,6 +184,11 @@ export interface FrameAnalysisInput {
   /** Consecutive live frames: lets costly fallback searches skip frames. */
   liveVideo?: boolean;
   /**
+   * Fit the card outline as one rigid card (stills): steadier than edge by
+   * edge, but too slow for every live frame.
+   */
+  wholeCard?: boolean;
+  /**
    * The card accepted on the previous live frame. It is followed (its
    * outline shifted with the image) instead of searched for when its patch
    * is found again close by.
@@ -252,6 +262,56 @@ function insideQuad(point: Point, corners: Point[], tolerancePx: number): boolea
   return true;
 }
 
+/**
+ * The detected card with its outline fitted again as one rigid card. The
+ * pose already is a camera view, so its homography is used as it is.
+ */
+function fitWholeCard(
+  detected: CardDetectionResult,
+  outline: Point[],
+  image: any,
+  crop: CardSource | null,
+  toFrame: (corners: Point[]) => Point[],
+  input: FrameAnalysisInput,
+  focalPx: number
+): CardDetectionResult {
+  const { frameWidth, frameHeight } = input;
+  const scale = crop?.scale ?? 1;
+  const fit = fitCardPose(
+    image,
+    outline,
+    {
+      focalPx: focalPx * scale,
+      centerX: (frameWidth / 2) * scale - 0.5 - (crop?.originX ?? 0),
+      centerY: (frameHeight / 2) * scale - 0.5 - (crop?.originY ?? 0),
+    },
+    input.tiltPrior ?? { down: [0, 0, 1], sigmaRad: (CARD_POSE_LEVEL_SIGMA_DEG * Math.PI) / 180 }
+  );
+  if (!fit) return { ...detected, measurementReady: false, issue: detected.issue ?? 'wrong-shape' };
+  const corners = toFrame(fit.corners);
+  const areaRatio = quadArea(corners) / (frameWidth * frameHeight);
+  const issue: CardDetectionResult['issue'] =
+    fit.score < CARD_POSE_MIN_SCORE ? 'wrong-shape'
+    : areaRatio < CARD_MIN_MEASUREMENT_AREA_RATIO ? 'too-small'
+    : areaRatio > CARD_MAX_MEASUREMENT_AREA_RATIO ? 'too-large'
+    : null;
+  const confidence = clamp01(CARD_CONFIDENCE_THRESHOLD + (0.3 * (fit.score - CARD_POSE_MIN_SCORE)) / 0.5);
+  return withCardCorners(
+    {
+      ...detected,
+      confidence,
+      quality: issue ? 'low' : confidence >= 0.8 ? 'high' : 'medium',
+      measurementReady: issue === null,
+      issue,
+      edgeConsistency: fit.edgeShare,
+      perspectiveScore: 1,
+      areaRatio,
+      down: fit.down,
+    },
+    corners
+  );
+}
+
 export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const { src, frameWidth, frameHeight, rois, segmentation } = input;
   const focalPx = nominalFocalPx(frameWidth, frameHeight);
@@ -322,11 +382,14 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   const localImage = detectedLocal ? cardImage : src;
   const mapLocal = detectedLocal ? toFrame : (corners: Point[]) => corners;
   let localCorners = detected.corners;
+  const fitted = input.wholeCard && localCorners && !tracked
+    ? fitWholeCard(detected, localCorners, localImage, detectedLocal ? hires : null, mapLocal, input, focalPx)
+    : null;
   // A card-shaped box printed on the card (ID card fronts, a bank card's
   // art) is found instead of the card and refused as too small. Look for
   // the card itself around it: a larger outline of card shape that holds
   // the box and that a real camera explains.
-  if (detected.issue === 'too-small' && localCorners && !tracked) {
+  if (!fitted && detected.issue === 'too-small' && localCorners && !tracked) {
     const inner = localCorners;
     const options = enclosingCardAlternatives(localImage, inner);
     let grown: Point[] | null = null;
@@ -362,7 +425,7 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
   // the floor) a camera held about level explains best.
   // A followed outline already won this selection on the frame it was
   // found; re-running it every frame only makes the outline jump.
-  if (detected.measurementReady && localCorners && !tracked) {
+  if (!fitted && detected.measurementReady && localCorners && !tracked) {
     let bestCost = fitRms(mapLocal(localCorners));
     let candidates = colourOutlineAlternatives(localImage, localCorners);
     const fromOutside = outsideInCardCorners(localImage, localCorners);
@@ -397,7 +460,7 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
     detected = withCardCorners(detected, mapLocal(localCorners));
   }
   const cameraFit: CameraFitReport = {};
-  const cardDetection = detected.homography && detected.corners
+  const cardDetection = fitted ?? (detected.homography && detected.corners
     ? {
         ...detected,
         homography: refineCardHomographyWithCamera(
@@ -411,11 +474,12 @@ export function analyzeFrame(input: FrameAnalysisInput): FrameAnalysis {
           cameraFit
         ),
       }
-    : detected;
+    : detected);
   // Corners no held-still pinhole camera could see (one edge snapped to the
   // stripe or a grout line) would otherwise fall back to the free 8-parameter
   // homography, which turns a few pixels into centimetres at the toe.
   if (
+    !fitted &&
     cardDetection.measurementReady &&
     !((cameraFit.rmsPx ?? Infinity) <= maxFitRmsPx)
   ) {

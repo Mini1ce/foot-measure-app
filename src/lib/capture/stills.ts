@@ -80,6 +80,7 @@ export function analyzeStill(input: StillInput): StillResult {
     ...input,
     tiltPrior: input.tiltPrior,
     useOpenCvFallback: !input.segmentation,
+    wholeCard: true,
   });
   const result: StillResult = { issue: null, card, foot, toeEdge: null, lengthMm: 0, widthMm: 0, confidence: 0 };
   if (!card.measurementReady || !card.homography) return { ...result, issue: 'card' };

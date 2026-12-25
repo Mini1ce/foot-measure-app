@@ -4,6 +4,7 @@ import type { ReviewStill } from '@/hooks/usePhotoCapture';
 import type { PhotoCaptureInfo, ValidationCapture } from '@/lib/validation/store';
 import { captureFromCanvas } from '@/lib/validation/capture';
 import { buildMeasurementResultFromMillimeters, combineLengthUncertainty } from '@/lib/calculations/dimensions';
+import { CAPTURE_SETUP_SIGMA_MM } from '@/constants';
 import { withCardCorners } from '@/lib/opencv/cardDetector';
 import { measureMarks, type Agreement, type MarkedMeasurement, type Marks, type StillResult } from './stills';
 
@@ -17,10 +18,13 @@ export type MovedMark = 'card' | 'toe' | 'sides';
  */
 const MOVED_CARD_SIGMA_MM = 3;
 const MOVED_TOE_SIGMA_MM = 1.5;
+/** 1-sigma tilt error of the automatic outline, as a prior for hand-moved corners. */
+const FITTED_TILT_SIGMA_RAD = (1.5 * Math.PI) / 180;
 
 /** Measure the still again with the marks where the user left them. */
 export function remeasureStill(still: ReviewStill, marks: Marks, moved: MovedMark[]): MarkedMeasurement | null {
   const { frameWidth, frameHeight } = still;
+  const down = still.result.card.down;
   const canvas = document.createElement('canvas');
   canvas.width = frameWidth;
   canvas.height = frameHeight;
@@ -31,7 +35,12 @@ export function remeasureStill(still: ReviewStill, marks: Marks, moved: MovedMar
     context.drawImage(still.canvas, 0, 0, frameWidth, frameHeight);
     src = cv.imread(canvas);
     return measureMarks(
-      { src, frameWidth, frameHeight, segmentation: still.segmentation, tiltPrior: still.tiltPrior },
+      {
+        src, frameWidth, frameHeight, segmentation: still.segmentation,
+        // The tilt the automatic fit found, so marks the user left alone
+        // measure exactly as before.
+        tiltPrior: down ? { down, sigmaRad: FITTED_TILT_SIGMA_RAD } : still.tiltPrior,
+      },
       marks,
       moved.includes('toe'),
       still.result.foot !== null && !moved.includes('sides')
@@ -71,6 +80,7 @@ export function photoResult(
     homographyValid: true,
     lengthUncertaintyMm: Math.hypot(
       spread,
+      CAPTURE_SETUP_SIGMA_MM,
       moved.includes('card') ? MOVED_CARD_SIGMA_MM : 0,
       moved.includes('toe') ? MOVED_TOE_SIGMA_MM : 0
     ),
