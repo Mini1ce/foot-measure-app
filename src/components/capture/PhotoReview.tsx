@@ -53,8 +53,9 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
   const { frameWidth, frameHeight, rois, result } = still;
   const agreement = outcome.kind === 'agreed' ? outcome.agreement : null;
   const needsFoot = outcome.kind === 'mark-foot';
-  // The heel line: at the card's edge, or past it when the heel is seen there.
+  // The heel line: where the heel is seen to end, or else at the card's edge.
   const heelMm = agreement?.heelMm ?? heelLineMm([result]);
+  const noWall = agreement?.noWall ?? result.heelUnsure;
   const heelUnsure = agreement?.heelUnsure ?? result.heelUnsure;
 
   const [marks, setMarks] = useState<Marks>(() => ({
@@ -99,7 +100,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
     const nextMoved = moved.includes(changed) ? moved : [...moved, changed];
     setMarks(nextMarks);
     setMoved(nextMoved);
-    setMarked(remeasureStill(still, nextMarks, nextMoved, heelMm !== 0));
+    setMarked(remeasureStill(still, nextMarks, nextMoved, heelMm !== 0, noWall));
   };
 
   // What was visible while aiming: the guides, down to a little past the wall.
@@ -226,7 +227,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
       : view === 'sides'
         ? marks.sides ? 'ลากจุดให้ตรงขอบเท้าส่วนที่กว้างที่สุด' : `แตะขอบเท้าส่วนที่กว้างที่สุด ${firstSide ? 'อีกข้าง' : 'ข้างแรก'}`
         : outcome.kind === 'unsure' && !byHand
-          ? 'ภาพแต่ละใบได้ขนาดต่างกันมาก แนะนำให้ถ่ายใหม่ หรือแก้กรอบให้ตรงเอง'
+          ? 'ภาพแต่ละใบได้ขนาดต่างกันมาก แนะนำให้ถ่ายใหม่'
           : missingFoot
             ? 'ยังระบุจุดไม่ครบ'
             : byHand && !measurement
@@ -235,7 +236,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
                 ? heelMm === 0
                   ? 'ไม่เห็นปลายส้นชัด ถ้าส้นเลยเส้นฟ้าออกไป ให้ยืดขาออกเล็กน้อยแล้วถ่ายใหม่'
                   : 'ส้นเท้าไม่ได้ชิดผนัง เช็กว่าเส้นฟ้าอยู่ที่ปลายส้น ถ้าไม่ตรงให้ถ่ายใหม่'
-                : 'เส้นแดงต้องตรงปลายนิ้ว เส้นฟ้าต้องตรงปลายส้น และกรอบเขียวต้องพอดีบัตร';
+                : 'ถ้าเส้นและกรอบตรงดีแล้ว ใช้ผลนี้ได้เลย ไม่ต้องขยับอะไร';
 
   const confirm = () => {
     if (!measurement) return;
@@ -331,7 +332,7 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
                 />
               </svg>
               <span className="block px-3 py-2.5 text-sm font-semibold text-emerald-100">
-                กรอบเขียวต้องทับขอบบัตรพอดีทั้ง 4 ด้าน ถ้าไม่พอดี ให้ถ่ายใหม่
+                ระบบจัดกรอบให้แล้ว ถ้ากรอบหลุดจากบัตรชัดเจน ให้ถ่ายใหม่
               </span>
             </button>
           )}

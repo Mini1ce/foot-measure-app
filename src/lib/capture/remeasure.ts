@@ -26,8 +26,9 @@ export function remeasureStill(
   still: ReviewStill,
   marks: Marks,
   moved: MovedMark[],
-  /** The heel was found past the card: measure from there, not from the card's edge. */
-  heelPastCard: boolean
+  /** The stills showed where the heel ends (marks.heel). */
+  heelSeen: boolean,
+  noWall: boolean
 ): MarkedMeasurement | null {
   const { frameWidth, frameHeight } = still;
   const down = still.result.card.down;
@@ -50,7 +51,8 @@ export function remeasureStill(
       marks,
       moved.includes('toe'),
       still.result.foot !== null && !moved.includes('sides'),
-      heelPastCard
+      heelSeen,
+      noWall
     );
   } catch (error) {
     console.warn('[Photo] re-measure failed:', error);

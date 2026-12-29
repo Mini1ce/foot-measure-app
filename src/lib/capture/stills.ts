@@ -13,6 +13,9 @@ import {
   CAPTURE_HEEL_MIN_SEEN_MM,
   CAPTURE_HEEL_ROOM_MM,
   CAPTURE_HEEL_SEARCH_MM,
+  CAPTURE_HEEL_WALL_MAX_MM,
+  CAPTURE_HEEL_WALL_SHARE,
+  CAPTURE_LENGTH_SCALE,
   CAPTURE_MANUAL_CARD_MAX_RMS_PX,
   CAPTURE_MIN_AGREEING,
   CAPTURE_RIVAL_MM,
@@ -71,7 +74,7 @@ export interface StillResult {
   foot: FootContourResult | null;
   /** The visible toe edge the length was measured to. */
   toeEdge: Point | null;
-  /** From the card's wall-side edge to the toe. heelLineMm() says where the heel is. */
+  /** From the card's wall-side edge to the toe, as measured; see footLengthMm(). */
   lengthMm: number;
   widthMm: number;
   confidence: number;
@@ -129,18 +132,30 @@ export function analyzeStill(input: StillInput): StillResult {
   return result;
 }
 
+/** Most of these stills show open floor behind the card. */
+function mostlyNoWall(results: StillResult[]): boolean {
+  return results.filter(({ heelUnsure }) => heelUnsure).length * 2 > results.length;
+}
+
 /**
- * Where the foot starts, mm from the card's wall-side edge: 0 with the heel at
- * the same wall as the card, negative when the stills see it end past the card.
+ * Where the stills see the heel end, mm from the card's wall-side edge
+ * (negative: past it). Exactly 0, the card's edge, when they do not show it.
  */
 export function heelLineMm(results: StillResult[]): number {
   const seen = results.flatMap(({ heelMm }) => (heelMm === null ? [] : [heelMm]));
   if (seen.length === 0 || seen.length * 2 < results.length) return 0;
   const heel = median(seen);
-  const noWall = results.filter(({ heelUnsure }) => heelUnsure).length * 2 > results.length;
-  if (noWall) return Math.abs(heel) <= CAPTURE_HEEL_SEARCH_MM ? heel : 0;
-  const [least, most] = CAPTURE_HEEL_INTO_WALL_MM;
-  return heel <= -least && heel >= -most ? heel : 0;
+  if (mostlyNoWall(results)) return Math.abs(heel) <= CAPTURE_HEEL_SEARCH_MM ? heel : 0;
+  return Math.max(-CAPTURE_HEEL_WALL_MAX_MM, Math.min(CAPTURE_HEEL_WALL_MAX_MM, heel));
+}
+
+/**
+ * Foot length from the distance between the card's edge and the toe. Without
+ * a wall the foot starts where the heel is seen; with one, between that and
+ * the card's edge, which touches the same wall.
+ */
+export function footLengthMm(cardToToeMm: number, heelMm: number, noWall: boolean): number {
+  return cardToToeMm * CAPTURE_LENGTH_SCALE - heelMm * (noWall ? 1 : CAPTURE_HEEL_WALL_SHARE);
 }
 
 export interface Agreement {
@@ -155,6 +170,9 @@ export interface Agreement {
   confidence: number;
   /** The heel line, mm from the card's wall-side edge (see heelLineMm). */
   heelMm: number;
+  /** Open floor behind the card. */
+  noWall: boolean;
+  /** Nothing holds the heel: open floor, or a heel well past the card. */
   heelUnsure: boolean;
 }
 
@@ -191,16 +209,19 @@ export function agreeingStills(results: StillResult[]): Agreement | null {
   const off = ({ result }: (typeof group)[number]) =>
     Math.abs(result.lengthMm - lengthMm) + Math.abs(result.widthMm - widthMm) / 2;
   const best = group.reduce((a, b) => (off(b) < off(a) ? b : a));
-  const heelMm = heelLineMm(group.map(({ result }) => result));
+  const members = group.map(({ result }) => result);
+  const heelMm = heelLineMm(members);
+  const noWall = mostlyNoWall(members);
   return {
     members: group.map(({ index }) => index),
     best: best.index,
-    lengthMm: lengthMm - heelMm,
+    lengthMm: footLengthMm(lengthMm, heelMm, noWall),
     widthMm,
     lengthRangeMm: groupRange,
     confidence: median(group.map(({ result }) => result.confidence)),
     heelMm,
-    heelUnsure: heelMm !== 0 || group.filter(({ result }) => result.heelUnsure).length * 2 > group.length,
+    noWall,
+    heelUnsure: noWall || heelMm <= -CAPTURE_HEEL_INTO_WALL_MM,
   };
 }
 
@@ -230,8 +251,9 @@ export function measureMarks(
   /** The toe was moved by hand: use it instead of the outline's tip. */
   toeMoved: boolean,
   useOutline: boolean,
-  /** Measure from marks.heel; otherwise the heel is at the card's wall-side edge. */
-  useHeel: boolean
+  /** The stills showed the heel, at marks.heel; otherwise it is at the card's wall-side edge. */
+  useHeel: boolean,
+  noWall: boolean
 ): MarkedMeasurement | null {
   const { frameWidth, frameHeight, segmentation } = input;
   const free = createCardHomography(marks.cardCorners);
@@ -262,10 +284,11 @@ export function measureMarks(
   const outlineMm = foot?.heelPoint && foot.toePoint
     ? distanceOnPlaneMm(homography, foot.heelPoint, foot.toePoint)
     : null;
-  const lengthMm = toeMoved || !foot
-    ? (marks.toe ? markedLengthMm(marks.toe, homography, wall, camera, heelMm) : null)
-    : outlineMm && outlineMm - heelMm;
-  if (!lengthMm) return null;
+  const cardToToeMm = toeMoved || !foot
+    ? (marks.toe ? markedLengthMm(marks.toe, homography, wall, camera) : null)
+    : outlineMm;
+  if (!cardToToeMm) return null;
+  const lengthMm = footLengthMm(cardToToeMm, heelMm, noWall);
   const widthMm = foot?.widestPoints
     ? distanceOnPlaneMm(homography, foot.widestPoints[0], foot.widestPoints[1])
     : marks.sides ? markedWidthMm(marks.sides, homography, wall, camera) : null;
