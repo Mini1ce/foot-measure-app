@@ -14,12 +14,13 @@ import {
   CAPTURE_HINT_AFTER_MS,
   CAPTURE_MANUAL_BUTTON_AFTER_MS,
   CAPTURE_MANUAL_WAIT_MS,
+  CAPTURE_READY_WAIT_MS,
   CAPTURE_MAX_MOTION,
   CAPTURE_MIN_RELATIVE_SHARPNESS,
   CAPTURE_STEADY_MS,
   MAX_CAMERA_TILT_DEG,
 } from '@/constants';
-import { cardAim, footAim, motionBetween, onWallLine, sharpness, toGrey, type FootAim } from '@/lib/capture/aim';
+import { cardAim, footAim, motionBetween, onWallLine, sharpness, toGrey, toGreyThumb, type FootAim } from '@/lib/capture/aim';
 import {
   agreeingStills,
   analyzeStill,
@@ -101,6 +102,8 @@ export type BurstOutcome =
 export type PhotoPhase = 'aiming' | 'shooting' | 'analysing' | 'done';
 
 const THUMB_WIDTH = 96;
+/** The thumbnail is averaged down from a copy this many times wider. */
+const THUMB_FACTOR = 4;
 const SHARP_WIDTH = 270;
 
 export function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -109,14 +112,18 @@ export function releaseCanvas(canvas: HTMLCanvasElement): void {
   canvas.height = 0;
 }
 
-function sampleGrey(source: CanvasImageSource, sourceWidth: number, sourceHeight: number, canvas: HTMLCanvasElement, width: number) {
-  const height = Math.max(1, Math.round((width * sourceHeight) / sourceWidth));
-  if (canvas.width !== width) canvas.width = width;
+function sampleGrey(
+  source: CanvasImageSource, sourceWidth: number, sourceHeight: number, canvas: HTMLCanvasElement, width: number, factor = 1
+) {
+  const readWidth = width * factor;
+  const height = Math.max(1, Math.round((width * sourceHeight) / sourceWidth)) * factor;
+  if (canvas.width !== readWidth) canvas.width = readWidth;
   if (canvas.height !== height) canvas.height = height;
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return null;
-  context.drawImage(source, 0, 0, width, height);
-  return toGrey(context.getImageData(0, 0, width, height).data);
+  context.drawImage(source, 0, 0, readWidth, height);
+  const { data } = context.getImageData(0, 0, readWidth, height);
+  return factor > 1 ? toGreyThumb(data, readWidth, factor) : toGrey(data);
 }
 
 /** The card area at full camera resolution, as an OpenCV image. The caller deletes `image`. */
@@ -217,6 +224,7 @@ export function usePhotoCapture({
 
     let previous: Float32Array | null = null;
     let stillSince: number | null = null;
+    let inPlaceSince: number | null = null;
     let startedAt: number | null = null;
     let nextCheckAt = 0;
     let checkFootNext = true;
@@ -421,7 +429,7 @@ export function usePhotoCapture({
       startedAt ??= now;
 
       // Movement, on a tiny copy: cheap enough for every tick.
-      const grey = sampleGrey(video, video.videoWidth, video.videoHeight, thumb, THUMB_WIDTH);
+      const grey = sampleGrey(video, video.videoWidth, video.videoHeight, thumb, THUMB_WIDTH, THUMB_FACTOR);
       if (grey) {
         const still = previous !== null && motionBetween(previous, grey, THUMB_WIDTH) <= CAPTURE_MAX_MOTION;
         if (!still) stillSince = null;
@@ -485,7 +493,11 @@ export function usePhotoCapture({
       const requestedAt = manualRequestRef.current;
       const manualReady = requestedAt !== null && level &&
         (steady || performance.now() - requestedAt >= CAPTURE_MANUAL_WAIT_MS);
-      const autoReady = level && !lowLight && footOk && cardOk && !!cardFresh?.confirmed && lineOk && steady;
+      const inPlace = level && !lowLight && footOk && cardOk && !!cardFresh?.confirmed && lineOk;
+      if (!inPlace) inPlaceSince = null;
+      else inPlaceSince ??= performance.now();
+      const autoReady = inPlaceSince !== null &&
+        (steady || performance.now() - inPlaceSince >= CAPTURE_READY_WAIT_MS);
       if (autoReady || manualReady) {
         manualRequestRef.current = null;
         void shoot(video, autoReady ? 'auto' : 'manual');

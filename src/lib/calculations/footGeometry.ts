@@ -689,13 +689,17 @@ export function heelImagePoint(
  * outline runs on into the leg, so this follows only the side toward the
  * card, where the heel is in plain view: every point of its curve says where
  * a round heel ends, however the foot is turned. Null when no curve shows.
+ *
+ * `seenMm` is how much of the foot's length that curve covers. With the calf
+ * over the heel only a stub shows, or the corner where the outline was cut
+ * at the ankle, and the end read from it lies centimetres short.
  */
-export function visibleHeelMm(
+export function visibleHeel(
   points: Point[],
   homography: HomographyTransform,
   wall: WallReference,
   camera: CameraCenter | null
-): number | null {
+): { endMm: number; seenMm: number } | null {
   const [wallA, wallB] = wall.planeLine;
   const cardLength = distance(wallA, wallB);
   const outline: { major: number; minor: number }[] = [];
@@ -748,7 +752,7 @@ export function visibleHeelMm(
     x: wallA.x + along.x * middle + wall.planeNormal.x * end,
     y: wallA.y + along.y * middle + wall.planeNormal.y * end,
   };
-  return inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall).major;
+  return { endMm: inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall).major, seenMm: ends.length };
 }
 
 /** Foot width between two side edges marked in the picture, measured along the wall. */

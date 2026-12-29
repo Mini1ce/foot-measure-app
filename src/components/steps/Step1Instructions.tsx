@@ -15,7 +15,7 @@ interface Step1InstructionsProps {
   wallOptional?: boolean;
 }
 
-const NO_WALL_NOTE = 'ถ้าไม่มีผนัง ให้ขอบล่างของบัตรอยู่แนวเดียวกับปลายส้น แต่ผลจะแม่นน้อยกว่า';
+const NO_WALL_NOTE = 'ถ้าไม่มีผนัง ให้ขอบล่างของบัตรอยู่แนวเดียวกับปลายส้น และอย่าให้ขาบังส้น แต่ผลจะแม่นน้อยกว่า';
 
 const STEPS = [
   {

@@ -165,6 +165,11 @@ export const CAPTURE_HINT_AFTER_MS = 2000;
 export const CAPTURE_MANUAL_BUTTON_AFTER_MS = 5000;
 /** The phone must be still, with everything in place, for this long. */
 export const CAPTURE_STEADY_MS = 500;
+/**
+ * With everything else in place this long, shoot without waiting for a still
+ * phone: the stills are picked by sharpness and have to agree anyway.
+ */
+export const CAPTURE_READY_WAIT_MS = 2000;
 /** A manual shot waits this long for a still phone, then shoots anyway. */
 export const CAPTURE_MANUAL_WAIT_MS = 2500;
 /** A foot or card check stays valid this long while newer checks run. */
@@ -192,6 +197,15 @@ export const CAPTURE_HEEL_ROOM_MM = 48;
  * the card's edge. (7 real frames: average length error 10.4 -> 3.0 mm.)
  */
 export const CAPTURE_HEEL_SEARCH_MM = 30;
+/**
+ * Without a wall the length needs a heel that is really seen. Its curve must
+ * show over this much of the foot, and end no further than this in front of
+ * the card's edge. (8 real frames without a wall: 17-31 mm, at most 2 mm in
+ * front. A calf over the heel, 2026-12-29: 4 mm, 11 mm in front, and a 26 cm
+ * foot read as 21 cm.)
+ */
+export const CAPTURE_HEEL_MIN_SEEN_MM = 8;
+export const CAPTURE_HEEL_MAX_AHEAD_MM = 12;
 /**
  * With a wall behind the card, the card's edge marks the heel. Only a heel
  * seen between these distances past it counts, as at a soft skirting; less is

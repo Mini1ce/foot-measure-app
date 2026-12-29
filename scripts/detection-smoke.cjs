@@ -1107,8 +1107,8 @@ function testBundledFootModelAssets() {
   const model = fs.readFileSync(modelPath);
   assert.equal(
     crypto.createHash('sha256').update(model).digest('hex'),
-    // FootNet model fine-tuned on cream-tile floor photos (ml/finetune).
-    'f7fef33aca9a93062f62f5c9c40232f02e66c437a071bb4ecc83e84f1054bacf'
+    // FootNet model fine-tuned on real photos: cream tiles, parquet, leg in view (ml/finetune).
+    '98e31a037ec9785985dd52eb17577856e9da0893cee22841680d98538a7640af'
   );
   assert.ok(model.includes(Buffer.from('TFLITE_METADATA')), 'model must contain MediaPipe metadata');
   for (const asset of [
