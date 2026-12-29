@@ -207,11 +207,23 @@ export const CAPTURE_HEEL_SEARCH_MM = 30;
 export const CAPTURE_HEEL_MIN_SEEN_MM = 8;
 export const CAPTURE_HEEL_MAX_AHEAD_MM = 12;
 /**
- * With a wall behind the card, the card's edge marks the heel. Only a heel
- * seen between these distances past it counts, as at a soft skirting; less is
- * within the scatter, and more cannot be, with the wall there.
+ * With a wall behind the card, both the card's edge and the heel seen in the
+ * picture tell where the heel is, and each is a few mm off. The heel counts
+ * for this share, up to this far from the card's edge.
  */
-export const CAPTURE_HEEL_INTO_WALL_MM = [6, 12];
+export const CAPTURE_HEEL_WALL_SHARE = 0.5;
+export const CAPTURE_HEEL_WALL_MAX_MM = 12;
+/** A heel seen this far past the card is not held by the wall (soft skirting, a gap). */
+export const CAPTURE_HEEL_INTO_WALL_MM = 6;
+/**
+ * Photo mode's correction for card-to-toe lengths. With the outline on the
+ * card itself, not on the shadow around it, 54 real stills of one person's
+ * feet read 1.5% long and widths read true (2026-12-29). The cause is not
+ * settled (lens, toe height); check it on other feet and phones. Fitted with
+ * CAPTURE_HEEL_WALL_SHARE; on photo sets left out of the fit the mean error
+ * went from 3.5 to 3.1 mm.
+ */
+export const CAPTURE_LENGTH_SCALE = 0.985;
 /** 1-sigma length error added when the heel is not held by a wall at the card's edge. */
 export const CAPTURE_FREE_HEEL_SIGMA_MM = 4;
 export const CAPTURE_BURST_INTERVAL_MS = 90;

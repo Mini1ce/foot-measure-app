@@ -316,6 +316,103 @@ function alignPose(
   return pose;
 }
 
+/**
+ * Where a card ends next to an outline that settled just beside its edge. Seen
+ * from the card outwards, a card lighter than what is beside it ends where the
+ * brightness drops:
+ * - shadow: the outline sits on the rise after that drop, from the card's thin
+ *   shadow to the floor;
+ * - rim: the outline sits on the rise before it, from the print to a light rim.
+ * Steps are in levels per px of brightness.
+ */
+interface CardEnd {
+  kind: 'rim' | 'shadow';
+  /** The rim or the shadow is at most this wide, mm. */
+  maxWidthMm: number;
+  minDrop: number;
+  minRise: number;
+}
+/** Rim first: a dark printed band inside a rim looks like a shadow. */
+const CARD_ENDS: CardEnd[] = [
+  { kind: 'rim', maxWidthMm: 2, minDrop: 1.5, minRise: 6 },
+  { kind: 'shadow', maxWidthMm: 1.5, minDrop: 2.5, minRise: 1.2 },
+];
+/** A side is moved when this share of its samples shows its end on one line. */
+const CARD_END_MIN_SHARE = 0.6;
+const CARD_END_SEARCH_PX = 6;
+const CARD_END_STEP_PX = 0.5;
+/** The outline is on the rise, or already on the drop, within this distance. */
+const CARD_END_NEAR_PX = 1.75;
+
+/** Offsets from the outline to where the card ends, as one kind of end shows it; null for samples without it. */
+function observeCardEnds(pose: Pose, pixels: Pixels, camera: CardCamera, end: CardEnd): EdgeSample[] {
+  const samples = observeEdges(pose, pixels, camera, 1.5, FINE_SAMPLES);
+  const luma = pixels.channels[0];
+  const count = (CARD_END_SEARCH_PX * 2) / CARD_END_STEP_PX + 1;
+  const profile = new Float32Array(count);
+  const placeOf = (index: number) => index * CARD_END_STEP_PX - CARD_END_SEARCH_PX;
+  const reach = Math.round((end.maxWidthMm * camera.focalPx) / pose.translation[2] / CARD_END_STEP_PX);
+  const margin = CARD_END_SEARCH_PX * 1.5 + 4;
+  for (const edge of samples) {
+    edge.offset = null;
+    const at = project(pose, camera, edge.x, edge.y);
+    if (!(at.x > margin && at.y > margin && at.x < pixels.width - margin - 1 && at.y < pixels.height - margin - 1)) continue;
+    for (let index = 0; index < count; index++) {
+      const out = placeOf(index);
+      let change = 0;
+      for (let along = -2; along <= 2; along++) {
+        const px = at.x + edge.nx * out - edge.ny * along * 1.2;
+        const py = at.y + edge.ny * out + edge.nx * along * 1.2;
+        change += sample(luma, pixels.width, px + edge.nx, py + edge.ny) - sample(luma, pixels.width, px - edge.nx, py - edge.ny);
+      }
+      profile[index] = change / 10;
+    }
+    for (let k = 1; k < count - 1; k++) {
+      const drop = -profile[k];
+      if (drop < end.minDrop || drop < -profile[k - 1] || drop <= -profile[k + 1]) continue;
+      const from = end.kind === 'rim' ? Math.max(0, k - reach) : k + 1;
+      const to = end.kind === 'rim' ? k - 1 : Math.min(count - 1, k + reach);
+      let rise = from;
+      for (let j = from + 1; j <= to; j++) if (profile[j] > profile[rise]) rise = j;
+      if (rise > to || profile[rise] < end.minRise) continue;
+      const curve = profile[k - 1] - 2 * profile[k] + profile[k + 1];
+      const offset = placeOf(k + (curve ? (0.5 * (profile[k - 1] - profile[k + 1])) / curve : 0));
+      if (Math.min(Math.abs(placeOf(rise)), Math.abs(offset)) > CARD_END_NEAR_PX) continue;
+      // The outermost one: a drop further in belongs to the print.
+      edge.offset = offset;
+      edge.strength = drop;
+    }
+  }
+  return samples;
+}
+
+/** Per side, the share of samples that agree on where the card ends. */
+function cardEndShares(edges: EdgeSample[]): number[] {
+  return [0, 1, 2, 3].map((side) => {
+    const offsets = edges.flatMap((edge) => (edge.side === side && edge.offset !== null ? [edge.offset] : [])).sort((a, b) => a - b);
+    const middle = offsets[offsets.length >> 1];
+    return offsets.filter((offset) => Math.abs(offset - middle) <= CARD_END_NEAR_PX).length / FINE_SAMPLES;
+  });
+}
+
+/** Move a finished outline onto the card's own edge, all four sides as one rigid card. */
+function settleOnCard(start: Pose, pixels: Pixels, camera: CardCamera, prior: CameraTiltPrior): Pose {
+  const shares = CARD_ENDS.map((end) => cardEndShares(observeCardEnds(start, pixels, camera, end)));
+  const kinds = [0, 1, 2, 3].map((side) => shares.findIndex((share) => share[side] >= CARD_END_MIN_SHARE));
+  if (kinds.every((kind) => kind < 0)) return start;
+  let pose = start;
+  for (let index = 0; index < 8; index++) {
+    const plain = observeEdges(pose, pixels, camera, 3, FINE_SAMPLES);
+    const ends = CARD_ENDS.map((end, kind) => (kinds.includes(kind) ? observeCardEnds(pose, pixels, camera, end) : plain));
+    const edges = plain.map((edge, at) => (kinds[edge.side] < 0 ? edge : ends[kinds[edge.side]][at]));
+    const next = stepPose(pose, edges, CARD_END_SEARCH_PX, camera, prior, FINE_SAMPLES);
+    if (!next || !(next.pose.translation[2] > 50)) return start;
+    pose = next.pose;
+    if (next.moved < 0.01) break;
+  }
+  return pose;
+}
+
 type Colour = [number, number, number];
 
 function colourGap(a: Colour, b: Colour): number {
@@ -497,12 +594,18 @@ export function fitCardPose(
     }
   }
   found.sort((a, b) => b.fit.score - a.fit.score);
-  let best: CardPoseFit | null = null;
+  let best: { pose: Pose; fit: CardPoseFit } | null = null;
   for (const { pose } of found.slice(0, FINE_CANDIDATES)) {
     const aligned = alignPose(pose, pixels, camera, prior, FINE_SAMPLES, [[3, 5]]);
     if (!aligned) continue;
     const fit = scorePose(aligned, pixels, camera, prior);
-    if (!best || fit.score > best.score) best = fit;
+    if (!best || fit.score > best.fit.score) best = { pose: aligned, fit };
   }
-  return best;
+  if (!best) return null;
+  const { rotation, ...settled } = settleOnCard(best.pose, pixels, camera, prior);
+  return {
+    ...best.fit,
+    corners: projectCorners({ rotation, ...settled }, camera),
+    down: [rotation[0][2], rotation[1][2], rotation[2][2]],
+  };
 }
