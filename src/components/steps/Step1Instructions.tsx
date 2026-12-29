@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import { ChartColumn } from 'lucide-react';
 import { FootSideToggle } from '@/components/ui/FootSideToggle';
 import type { FootSide } from '@/lib/validation/store';
 
@@ -146,6 +147,13 @@ export function Step1Instructions({
         )}
       </button>
 
+      <Link
+        href="/validation"
+        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/5 py-3 text-sm font-semibold text-white/80 hover:bg-white/10 active:scale-[0.98]"
+      >
+        <ChartColumn className="h-4 w-4" aria-hidden /> ดูสถิติผลทดสอบ
+      </Link>
+
       <p className="text-center text-[11px] text-white/35 leading-relaxed">
         ประมวลผลในเครื่องเท่านั้น ไม่อ่านข้อมูลบนบัตร
       </p>
@@ -155,9 +163,6 @@ export function Step1Instructions({
           <span>
             OpenCV {opencvReady ? 'ready' : 'loading'} · FootNet {footSegmenterReady ? 'ready' : 'loading'}
           </span>
-          <Link href="/validation" className="text-sky-300/70 underline">
-            ผลทดสอบความแม่นยำ (โหมดทดสอบ)
-          </Link>
         </div>
       )}
     </div>
