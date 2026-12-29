@@ -9,6 +9,8 @@ import type { CardDetectionResult, FootContourResult, HomographyTransform, Point
 import {
   CAPTURE_AGREE_RANGE_MM,
   CAPTURE_HEEL_INTO_WALL_MM,
+  CAPTURE_HEEL_MAX_AHEAD_MM,
+  CAPTURE_HEEL_MIN_SEEN_MM,
   CAPTURE_HEEL_ROOM_MM,
   CAPTURE_HEEL_SEARCH_MM,
   CAPTURE_MANUAL_CARD_MAX_RMS_PX,
@@ -30,7 +32,7 @@ import {
   markedLengthMm,
   markedWidthMm,
   outlineToePoint,
-  visibleHeelMm,
+  visibleHeel,
   wallReferenceFromCard,
 } from '@/lib/calculations/footGeometry';
 import { detectFootContourFromModelMask } from '@/lib/opencv/footContour';
@@ -100,15 +102,21 @@ export function analyzeStill(input: StillInput): StillResult {
   if (!foot?.detected || !foot.heelPoint || !foot.toePoint || !foot.widestPoints) {
     return { ...result, issue: 'foot-not-found' };
   }
+  let heelSeen = false;
   if (wallContext) {
     const { wall, camera } = wallContext;
     result.toeEdge = outlineToePoint(foot.contourPoints, card.homography, wall);
-    result.heelMm = visibleHeelMm(foot.contourPoints, card.homography, wall, camera);
+    const heel = visibleHeel(foot.contourPoints, card.homography, wall, camera);
+    result.heelMm = heel?.endMm ?? null;
+    heelSeen = heel !== null && heel.seenMm >= CAPTURE_HEEL_MIN_SEEN_MM &&
+      heel.endMm <= CAPTURE_HEEL_MAX_AHEAD_MM && heel.endMm >= -CAPTURE_HEEL_SEARCH_MM;
   }
   result.lengthMm = distanceOnPlaneMm(card.homography, foot.heelPoint, foot.toePoint) ?? 0;
   result.widthMm = distanceOnPlaneMm(card.homography, foot.widestPoints[0], foot.widestPoints[1]) ?? 0;
   if (footOutsideGuide) return { ...result, issue: 'foot-outside-guide' };
-  if (heelHidden) return { ...result, issue: 'heel-hidden' };
+  // Nothing holds the heel at the card's edge here, so an unseen heel leaves
+  // the length unknown: the outline ends at the ankle, centimetres short.
+  if (heelHidden || (noWall && !heelSeen)) return { ...result, issue: 'heel-hidden' };
   if (!plausibleFoot(result.lengthMm, result.widthMm)) return { ...result, issue: 'not-a-foot' };
   const calibration = buildFrameCalibration(
     card,

@@ -19,6 +19,29 @@ export function toGrey(rgba: ArrayLike<number>): Float32Array {
 }
 
 /**
+ * Greyscale thumbnail, each pixel the average of `factor` x `factor` pixels of
+ * a larger RGBA image. Shrinking a video frame in one go skips pixels, and on
+ * a finely patterned floor (parquet, small tiles) the skipped ones make a
+ * steady hand look like movement.
+ */
+export function toGreyThumb(rgba: ArrayLike<number>, sourceWidth: number, factor: number): Float32Array {
+  const sourceHeight = Math.floor(rgba.length / 4 / sourceWidth);
+  const width = Math.floor(sourceWidth / factor);
+  const height = Math.floor(sourceHeight / factor);
+  const grey = new Float32Array(width * height);
+  for (let y = 0; y < height * factor; y++) {
+    const row = Math.floor(y / factor) * width;
+    for (let x = 0; x < width * factor; x++) {
+      const i = (y * sourceWidth + x) * 4;
+      grey[row + Math.floor(x / factor)] += rgba[i] * 0.299 + rgba[i + 1] * 0.587 + rgba[i + 2] * 0.114;
+    }
+  }
+  const count = factor * factor;
+  for (let i = 0; i < grey.length; i++) grey[i] /= count;
+  return grey;
+}
+
+/**
  * How far the picture moved between two thumbnails, as a share of its width.
  * Brightness change divided by the local slope is the shift that would cause
  * it, so a busy floor and a plain one read alike.
