@@ -12,7 +12,7 @@
  */
 import type { Point } from '@/types';
 import type { CameraTiltPrior } from '@/lib/calculations/homography';
-import { CARD_HEIGHT_MM, CARD_WIDTH_MM } from '@/constants';
+import { CARD_HEIGHT_MM, CARD_POSE_MIN_SCORE, CARD_WIDTH_MM } from '@/constants';
 
 declare const cv: any;
 
@@ -83,6 +83,15 @@ const FINE_CANDIDATES = 6;
 const START_DEPTHS = [0, -0.03, 0.03, -0.06, 0.06, 0.12, 0.2];
 const START_SHIFTS_X = [0, -2.2, 2.2];
 const START_SHIFTS_Y = [0, -2.2, 2.2, -4.4];
+/**
+ * When nothing fits from there, two sides of the best outline are kept and the
+ * others moved: a card this much wider or narrower, or shifted this far, mm.
+ */
+const OTHER_CARD_GROWTH_MM = 13;
+const OTHER_CARD_SHIFT_MM = 9;
+const OTHER_CARD_STEP_MM = 0.5;
+/** The most promising of them that are aligned. */
+const OTHER_CARDS = 16;
 
 function rotationFrom(v: Vector3): Matrix3 {
   const angle = Math.hypot(...v);
@@ -555,6 +564,35 @@ function scorePose(pose: Pose, pixels: Pixels, camera: CardCamera, prior: Camera
   };
 }
 
+/**
+ * Other cards that share two sides with a wrong outline. A white card on a
+ * white floor is often found by a frame printed on it, or with one side on the
+ * grout: two sides are right and the others millimetres off, farther than
+ * alignPose() looks. Best floor outside and card inside first.
+ */
+function cardsSharingTwoSides(from: Pose, pixels: Pixels, camera: CardCamera): Pose[] {
+  const { rotation: r, translation: t, width, height } = from;
+  const cards: Array<{ pose: Pose; quality: number }> = [];
+  const add = (scale: number, x: number, y: number) => {
+    // A larger card at this distance looks the same as a real one closer by.
+    const translation = [0, 1, 2].map((i) => (t[i] + r[i][0] * x + r[i][1] * y) / scale) as Vector3;
+    const pose: Pose = { ...from, translation };
+    const sides = sideQuality(projectCorners(pose, camera), width, height, pixels);
+    cards.push({ pose, quality: sides.reduce((sum, value) => sum + value, 0) / 4 + Math.min(...sides) });
+  };
+  // Two sides that meet stay: the card grows or shrinks away from their corner.
+  for (let mm = -OTHER_CARD_GROWTH_MM; mm <= OTHER_CARD_GROWTH_MM; mm += OTHER_CARD_STEP_MM) {
+    const scale = 1 + mm / width;
+    for (const x of [-1, 1]) for (const y of [-1, 1]) add(scale, (x * mm) / 2, (y * (scale - 1) * height) / 2);
+  }
+  // Two opposite sides stay: the card slides along them.
+  for (let mm = -OTHER_CARD_SHIFT_MM; mm <= OTHER_CARD_SHIFT_MM; mm += OTHER_CARD_STEP_MM) {
+    add(1, mm, 0);
+    add(1, 0, mm);
+  }
+  return cards.sort((a, b) => b.quality - a.quality).slice(0, OTHER_CARDS).map(({ pose }) => pose);
+}
+
 function farthestCorner(a: Point[], b: Point[]): number {
   return Math.max(...a.map((point, index) => Math.hypot(point.x - b[index].x, point.y - b[index].y)));
 }
@@ -571,37 +609,49 @@ export function fitCardPose(
   const pixels = readPixels(image);
   const base = startingPose(outline, camera);
   if (!(base.translation[2] > 50) || !base.translation.every(Number.isFinite)) return null;
-  const found: Array<{ pose: Pose; fit: CardPoseFit }> = [];
+  let found: Array<{ pose: Pose; fit: CardPoseFit }> = [];
+  const tryFrom = (start: Pose) => {
+    const pose = alignPose(start, pixels, camera, prior, COARSE_SAMPLES, [[5, 4], [3, 3]]);
+    if (!pose) return;
+    const corners = projectCorners(pose, camera);
+    if (found.some((other) => farthestCorner(other.fit.corners, corners) < 0.8)) return;
+    found.push({ pose, fit: scorePose(pose, pixels, camera, prior) });
+  };
+  const finest = (): { pose: Pose; fit: CardPoseFit } | null => {
+    let best: { pose: Pose; fit: CardPoseFit } | null = null;
+    found.sort((a, b) => b.fit.score - a.fit.score);
+    for (const { pose } of found.slice(0, FINE_CANDIDATES)) {
+      const aligned = alignPose(pose, pixels, camera, prior, FINE_SAMPLES, [[3, 5]]);
+      if (!aligned) continue;
+      const fit = scorePose(aligned, pixels, camera, prior);
+      if (!best || fit.score > best.fit.score) best = { pose: aligned, fit };
+    }
+    return best;
+  };
   for (const depth of START_DEPTHS) {
     for (const dx of START_SHIFTS_X) {
       for (const dy of START_SHIFTS_Y) {
         if (Math.abs(depth) > 0.1 ? dx === 0 : Math.abs(depth) > 0.05 && dx !== 0) continue;
         const scale = 1 + depth;
-        const start: Pose = {
+        tryFrom({
           ...base,
           translation: [
             base.translation[0] * scale + dx * Math.max(1, depth * 20),
             base.translation[1] * scale + dy,
             base.translation[2] * scale,
           ],
-        };
-        const pose = alignPose(start, pixels, camera, prior, COARSE_SAMPLES, [[5, 4], [3, 3]]);
-        if (!pose) continue;
-        const corners = projectCorners(pose, camera);
-        if (found.some((other) => farthestCorner(other.fit.corners, corners) < 0.8)) continue;
-        found.push({ pose, fit: scorePose(pose, pixels, camera, prior) });
+        });
       }
     }
   }
-  found.sort((a, b) => b.fit.score - a.fit.score);
-  let best: { pose: Pose; fit: CardPoseFit } | null = null;
-  for (const { pose } of found.slice(0, FINE_CANDIDATES)) {
-    const aligned = alignPose(pose, pixels, camera, prior, FINE_SAMPLES, [[3, 5]]);
-    if (!aligned) continue;
-    const fit = scorePose(aligned, pixels, camera, prior);
-    if (!best || fit.score > best.fit.score) best = { pose: aligned, fit };
-  }
+  let best = finest();
   if (!best) return null;
+  if (best.fit.score < CARD_POSE_MIN_SCORE) {
+    found = [];
+    cardsSharingTwoSides(best.pose, pixels, camera).forEach(tryFrom);
+    const other = finest();
+    if (other && other.fit.score > best.fit.score) best = other;
+  }
   const { rotation, ...settled } = settleOnCard(best.pose, pixels, camera, prior);
   return {
     ...best.fit,
