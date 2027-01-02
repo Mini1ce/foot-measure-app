@@ -610,35 +610,136 @@ function inWallFrame(plane: Point, wall: WallReference): { major: number; minor:
   };
 }
 
-/** The outline point furthest from the wall: the toe edge as seen in the picture. */
-export function outlineToePoint(points: Point[], homography: HomographyTransform, wall: WallReference): Point | null {
-  let best: Point | null = null;
-  let bestMajor = Number.NEGATIVE_INFINITY;
-  for (const point of points) {
-    const plane = transformPoint(homography, point);
-    if (!plane) continue;
-    const { major } = inWallFrame(plane, wall);
-    if (major > bestMajor) {
-      bestMajor = major;
-      best = point;
-    }
-  }
-  return best;
+/** Both ends of a foot and the way it points, in the wall frame (mm from the card's edge, mm along it). */
+export interface FootLine {
+  /** How far the foot is turned from square to the card's edge, toward growing `minor`. */
+  turnRad: number;
+  toe: { major: number; minor: number };
+  /** Middle of the heel along the card's edge. */
+  heelMinor: number;
 }
 
-/** Foot length from the heel to a toe edge marked in the picture. */
-export function markedLengthMm(
-  toe: Point,
+/**
+ * The foot's own long axis runs a little to the little-toe side of the
+ * direction the steps in footLine() find. 0 to 4 degrees fit about equally.
+ */
+const AXIS_OUTWARD_RAD = (2 * Math.PI) / 180;
+
+/**
+ * The way the foot points and its toe tip along that line, from the outline.
+ * People rarely place a foot square to the card: 20 scans of one foot pair
+ * (2026-12-31) were turned by up to 8 degrees, and a ruler follows the foot, not
+ * the card. The direction is the mean of two that err differently: the centre
+ * line of the mid-foot, and the one that makes the front half narrowest.
+ */
+export function footLine(
+  points: Point[],
   homography: HomographyTransform,
   wall: WallReference,
   camera: CameraCenter | null,
-  /** The heel's end, mm from the card's wall-side edge (negative: past it). */
-  heelMm = 0
-): number | null {
+  /** From visibleHeel(); null puts the heel on the foot's centre line. */
+  heelMinor: number | null
+): (FootLine & { toeImage: Point }) | null {
+  const outline: { major: number; minor: number }[] = [];
+  for (const point of points) {
+    const plane = transformPoint(homography, point);
+    if (!plane) return null;
+    outline.push(inWallFrame(plane, wall));
+  }
+  const end = Math.max(...outline.map(({ major }) => major));
+  if (!(end >= 100)) return null;
+
+  // Centre line: middles of the cross-sections between 35% and 85%.
+  const bins = 36;
+  const middles: { major: number; minor: number }[] = [];
+  for (let bin = Math.ceil(0.35 * bins - 0.5); (bin + 0.5) / bins <= 0.85; bin++) {
+    const slice = outline.filter(({ major }) => major >= (end * bin) / bins && major < (end * (bin + 1)) / bins);
+    if (slice.length < 2) continue;
+    const minors = slice.map(({ minor }) => minor);
+    middles.push({ major: (end * (bin + 0.5)) / bins, minor: (Math.min(...minors) + Math.max(...minors)) / 2 });
+  }
+  if (middles.length < 8) return null;
+  const meanMajor = middles.reduce((sum, { major }) => sum + major, 0) / middles.length;
+  const meanMinor = middles.reduce((sum, { minor }) => sum + minor, 0) / middles.length;
+  const slope =
+    middles.reduce((sum, { major, minor }) => sum + (major - meanMajor) * (minor - meanMinor), 0) /
+    middles.reduce((sum, { major }) => sum + (major - meanMajor) ** 2, 0);
+
+  // Narrowest view of the front half.
+  const front = outline.filter(({ major }) => major > 0.45 * end);
+  let narrowest = Infinity;
+  let narrowRad = 0;
+  for (let degrees = -25; degrees <= 25; degrees += 0.5) {
+    const turn = (degrees * Math.PI) / 180;
+    const offsets = front.map(({ major, minor }) => minor * Math.cos(turn) - major * Math.sin(turn));
+    const width = Math.max(...offsets) - Math.min(...offsets);
+    if (width < narrowest) {
+      narrowest = width;
+      narrowRad = turn;
+    }
+  }
+
+  // The card lies beside the big toe, at 0..its length along the edge.
+  const middle = outline.reduce((sum, { minor }) => sum + minor, 0) / outline.length;
+  const towardCard = middle < distance(wall.planeLine[0], wall.planeLine[1]) / 2 ? 1 : -1;
+  const turnRad = (Math.atan(slope) + narrowRad) / 2 - towardCard * AXIS_OUTWARD_RAD;
+
+  let toe: FootLine['toe'] | null = null;
+  let toeImage = points[0];
+  let furthest = -Infinity;
+  points.forEach((image) => {
+    const position = toePositionMm(image, homography, wall, camera);
+    if (!position) return;
+    const along = position.major * Math.cos(turnRad) + position.minor * Math.sin(turnRad);
+    if (along > furthest) {
+      furthest = along;
+      toe = position;
+      toeImage = image;
+    }
+  });
+  if (!toe) return null;
+  return {
+    turnRad,
+    toe,
+    toeImage,
+    heelMinor: heelMinor ?? meanMinor - slope * (meanMajor - HEEL_RADIUS_MM),
+  };
+}
+
+/** Where a toe edge seen in the picture really is, in the wall frame. */
+export function toePositionMm(
+  toe: Point,
+  homography: HomographyTransform,
+  wall: WallReference,
+  camera: CameraCenter | null
+): { major: number; minor: number } | null {
   const plane = transformPoint(homography, toe);
-  if (!plane) return null;
-  const { major } = inWallFrame(removeParallax(plane, camera, TOE_TIP_EDGE_HEIGHT_MM), wall);
-  return major > heelMm ? major - heelMm : null;
+  return plane && inWallFrame(removeParallax(plane, camera, TOE_TIP_EDGE_HEIGHT_MM), wall);
+}
+
+/** A picture point beside the toe, square to the foot's own line: the direction to draw the toe line in. */
+export function besideToe(toe: Point, homography: HomographyTransform, wall: WallReference, turnRad: number): Point | null {
+  const inverse = invertHomography(homography);
+  const plane = transformPoint(homography, toe);
+  if (!inverse || !plane) return null;
+  const [wallA, wallB] = wall.planeLine;
+  const length = distance(wallA, wallB);
+  const major = -Math.sin(turnRad) * 50;
+  const minor = Math.cos(turnRad) * 50;
+  return transformPoint(inverse, {
+    x: plane.x + wall.planeNormal.x * major + ((wallB.x - wallA.x) / length) * minor,
+    y: plane.y + wall.planeNormal.y * major + ((wallB.y - wallA.y) / length) * minor,
+  });
+}
+
+/** Heel to toe along the foot's own line, for a round heel ending `heelMm` from the card's edge. */
+export function lengthAlongFoot(line: FootLine, heelMm: number): number {
+  const centre = { major: heelMm + HEEL_RADIUS_MM, minor: line.heelMinor };
+  return (
+    (line.toe.major - centre.major) * Math.cos(line.turnRad) +
+    (line.toe.minor - centre.minor) * Math.sin(line.turnRad) +
+    HEEL_RADIUS_MM
+  );
 }
 
 /**
@@ -651,7 +752,9 @@ export const HEEL_EDGE_HEIGHT_MM = 20;
 /** Radius of the back of the heel; 28 to 45 mm fit about equally well. */
 const HEEL_RADIUS_MM = 36;
 /** The part of the heel's curve that is used: this far turned from the foot's side. */
-const HEEL_ARC_DEG = [35, 70];
+const HEEL_ARC_DEG = [25, 70];
+/** Only from here on it is surely the heel and not the side of the foot. */
+const HEEL_CURVE_DEG = 35;
 
 /** Where a heel edge seen in the picture really ends, mm from the card's wall-side edge. */
 export function heelPositionMm(
@@ -690,7 +793,8 @@ export function heelImagePoint(
  * card, where the heel is in plain view: every point of its curve says where
  * a round heel ends, however the foot is turned. Null when no curve shows.
  *
- * `seenMm` is how much of the foot's length that curve covers. With the calf
+ * `minorMm` is the middle of that round heel along the card's edge.
+ * `seenMm` is how much of the foot's length the curve covers. With the calf
  * over the heel only a stub shows, or the corner where the outline was cut
  * at the ankle, and the end read from it lies centimetres short.
  */
@@ -699,7 +803,7 @@ export function visibleHeel(
   homography: HomographyTransform,
   wall: WallReference,
   camera: CameraCenter | null
-): { endMm: number; seenMm: number } | null {
+): { endMm: number; minorMm: number; seenMm: number } | null {
   const [wallA, wallB] = wall.planeLine;
   const cardLength = distance(wallA, wallB);
   const outline: { major: number; minor: number }[] = [];
@@ -734,25 +838,36 @@ export function visibleHeel(
       start = major;
     }
   }
-  const [from, to] = HEEL_ARC_DEG.map((degrees) => (degrees * Math.PI) / 180);
-  const ends: number[] = [];
+  const along = { x: (wallB.x - wallA.x) / cardLength, y: (wallB.y - wallA.y) / cardLength };
+  const [from, to, curve] = [...HEEL_ARC_DEG, HEEL_CURVE_DEG].map((degrees) => (degrees * Math.PI) / 180);
+  const centres: { major: number; minor: number }[] = [];
+  let seenMm = 0;
   for (let major = start + 10; major >= -55; major--) {
     const ahead = side(major + 3);
     const behind = side(major - 3);
     if (ahead === null || behind === null) break;
     const turned = Math.atan2(ahead - behind, 6);
-    if (turned >= from && turned <= to) ends.push(major - HEEL_RADIUS_MM * (1 - Math.sin(turned)));
     // The curve straightens out again where the leg begins.
-    else if (ends.length > 0 && turned < from) break;
+    if (seenMm > 0 && turned < curve) break;
+    if (turned >= curve && turned <= to) seenMm++;
+    const edge = side(major);
+    if (turned < from || turned > to || edge === null) continue;
+    const plane = {
+      x: wallA.x + along.x * towardCard * edge + wall.planeNormal.x * major,
+      y: wallA.y + along.y * towardCard * edge + wall.planeNormal.y * major,
+    };
+    const seen = inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall);
+    centres.push({
+      major: seen.major + HEEL_RADIUS_MM * Math.sin(turned),
+      minor: seen.minor - towardCard * HEEL_RADIUS_MM * Math.cos(turned),
+    });
   }
-  if (ends.length < 3) return null;
-  const end = ends.sort((a, b) => a - b)[ends.length >> 1];
-  const along = { x: (wallB.x - wallA.x) / cardLength, y: (wallB.y - wallA.y) / cardLength };
-  const plane = {
-    x: wallA.x + along.x * middle + wall.planeNormal.x * end,
-    y: wallA.y + along.y * middle + wall.planeNormal.y * end,
+  if (seenMm < 3) return null;
+  return {
+    endMm: median(centres.map(({ major }) => major)) - HEEL_RADIUS_MM,
+    minorMm: median(centres.map(({ minor }) => minor)),
+    seenMm,
   };
-  return { endMm: inWallFrame(removeParallax(plane, camera, HEEL_EDGE_HEIGHT_MM), wall).major, seenMm: ends.length };
 }
 
 /** Foot width between two side edges marked in the picture, measured along the wall. */

@@ -11,14 +11,15 @@ import {
   CAPTURE_HEEL_INTO_WALL_MM,
   CAPTURE_HEEL_MAX_AHEAD_MM,
   CAPTURE_HEEL_MIN_SEEN_MM,
+  CAPTURE_HEEL_PAST_WALL_MM,
   CAPTURE_HEEL_ROOM_MM,
   CAPTURE_HEEL_SEARCH_MM,
   CAPTURE_HEEL_WALL_MAX_MM,
   CAPTURE_HEEL_WALL_SHARE,
-  CAPTURE_LENGTH_SCALE,
   CAPTURE_MANUAL_CARD_MAX_RMS_PX,
   CAPTURE_MIN_AGREEING,
   CAPTURE_RIVAL_MM,
+  CAPTURE_WALL_EXTRA_MM,
   FOOT_SEGMENTER_THRESHOLD,
 } from '@/constants';
 import {
@@ -29,14 +30,17 @@ import {
   type CameraTiltPrior,
 } from '@/lib/calculations/homography';
 import {
+  besideToe,
   estimateCameraCenter,
+  footLine,
   heelImagePoint,
   heelPositionMm,
-  markedLengthMm,
+  lengthAlongFoot,
   markedWidthMm,
-  outlineToePoint,
+  toePositionMm,
   visibleHeel,
   wallReferenceFromCard,
+  type FootLine,
 } from '@/lib/calculations/footGeometry';
 import { detectFootContourFromModelMask } from '@/lib/opencv/footContour';
 import { median } from '@/lib/math';
@@ -66,6 +70,8 @@ export interface StillInput {
   segmentation: FrameSegmentation | null;
   cardSource: CardSource | null;
   tiltPrior?: CameraTiltPrior;
+  /** The user's answer: the heel touches a wall. Undefined: judge by the picture. */
+  heelAtWall?: boolean;
 }
 
 export interface StillResult {
@@ -74,8 +80,10 @@ export interface StillResult {
   foot: FootContourResult | null;
   /** The visible toe edge the length was measured to. */
   toeEdge: Point | null;
-  /** From the card's wall-side edge to the toe, as measured; see footLengthMm(). */
+  /** From the card's wall-side edge to the toe, square to that edge; only compares stills. */
   lengthMm: number;
+  /** Both ends of the foot and the way it points; see footLengthMm(). */
+  line: FootLine | null;
   widthMm: number;
   confidence: number;
   /** Where the visible heel ends, mm from the card's edge (negative: past it). Null when hidden. */
@@ -91,15 +99,16 @@ function plausibleFoot(lengthMm: number, widthMm: number): boolean {
 }
 
 export function analyzeStill(input: StillInput): StillResult {
-  const { cardDetection: card, footContour: foot, wallContext, footOutsideGuide, heelHidden, noWall } = analyzeFrame({
+  const { cardDetection: card, footContour: foot, wallContext, footOutsideGuide, heelHidden, noWall: looksOpen } = analyzeFrame({
     ...input,
     tiltPrior: input.tiltPrior,
     useOpenCvFallback: !input.segmentation,
     wholeCard: true,
     heelRoomMm: CAPTURE_HEEL_ROOM_MM,
   });
+  const noWall = input.heelAtWall === undefined ? looksOpen : !input.heelAtWall;
   const result: StillResult = {
-    issue: null, card, foot, toeEdge: null, lengthMm: 0, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: noWall,
+    issue: null, card, foot, toeEdge: null, lengthMm: 0, line: null, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: noWall,
   };
   if (!card.measurementReady || !card.homography) return { ...result, issue: 'card' };
   if (!foot?.detected || !foot.heelPoint || !foot.toePoint || !foot.widestPoints) {
@@ -108,19 +117,27 @@ export function analyzeStill(input: StillInput): StillResult {
   let heelSeen = false;
   if (wallContext) {
     const { wall, camera } = wallContext;
-    result.toeEdge = outlineToePoint(foot.contourPoints, card.homography, wall);
     const heel = visibleHeel(foot.contourPoints, card.homography, wall, camera);
+    const line = footLine(foot.contourPoints, card.homography, wall, camera, heel?.minorMm ?? null);
+    result.line = line;
+    result.toeEdge = line?.toeImage ?? null;
     result.heelMm = heel?.endMm ?? null;
     heelSeen = heel !== null && heel.seenMm >= CAPTURE_HEEL_MIN_SEEN_MM &&
       heel.endMm <= CAPTURE_HEEL_MAX_AHEAD_MM && heel.endMm >= -CAPTURE_HEEL_SEARCH_MM;
+    // This far past the card even a short piece of the curve rules out a wall,
+    // and it is the heel: an outline cut at the ankle ends in front of it.
+    if (heel !== null && heel.endMm <= -CAPTURE_HEEL_PAST_WALL_MM) {
+      result.heelUnsure = true;
+      heelSeen = heel.endMm >= -CAPTURE_HEEL_SEARCH_MM;
+    }
   }
   result.lengthMm = distanceOnPlaneMm(card.homography, foot.heelPoint, foot.toePoint) ?? 0;
   result.widthMm = distanceOnPlaneMm(card.homography, foot.widestPoints[0], foot.widestPoints[1]) ?? 0;
   if (footOutsideGuide) return { ...result, issue: 'foot-outside-guide' };
   // Nothing holds the heel at the card's edge here, so an unseen heel leaves
   // the length unknown: the outline ends at the ankle, centimetres short.
-  if (heelHidden || (noWall && !heelSeen)) return { ...result, issue: 'heel-hidden' };
-  if (!plausibleFoot(result.lengthMm, result.widthMm)) return { ...result, issue: 'not-a-foot' };
+  if (heelHidden || (result.heelUnsure && !heelSeen)) return { ...result, issue: 'heel-hidden' };
+  if (!result.line || !plausibleFoot(result.lengthMm, result.widthMm)) return { ...result, issue: 'not-a-foot' };
   const calibration = buildFrameCalibration(
     card,
     { sampleCount: 1, targetSamples: 1, isStable: false, consistency: 1, issue: null, resetRequired: false },
@@ -150,12 +167,14 @@ export function heelLineMm(results: StillResult[]): number {
 }
 
 /**
- * Foot length from the distance between the card's edge and the toe. Without
- * a wall the foot starts where the heel is seen; with one, between that and
- * the card's edge, which touches the same wall.
+ * Foot length along the foot's own line. Without a wall the foot starts where
+ * the heel is seen; with one, between that and the card's edge, which touches
+ * the same wall.
  */
-export function footLengthMm(cardToToeMm: number, heelMm: number, noWall: boolean): number {
-  return cardToToeMm * CAPTURE_LENGTH_SCALE - heelMm * (noWall ? 1 : CAPTURE_HEEL_WALL_SHARE);
+export function footLengthMm(line: FootLine, heelMm: number, noWall: boolean): number {
+  return noWall
+    ? lengthAlongFoot(line, heelMm)
+    : lengthAlongFoot(line, heelMm * CAPTURE_HEEL_WALL_SHARE) - CAPTURE_WALL_EXTRA_MM;
 }
 
 export interface Agreement {
@@ -215,7 +234,7 @@ export function agreeingStills(results: StillResult[]): Agreement | null {
   return {
     members: group.map(({ index }) => index),
     best: best.index,
-    lengthMm: footLengthMm(lengthMm, heelMm, noWall),
+    lengthMm: median(members.flatMap(({ line }) => (line ? [footLengthMm(line, heelMm, noWall)] : []))),
     widthMm,
     lengthRangeMm: groupRange,
     confidence: median(group.map(({ result }) => result.confidence)),
@@ -239,6 +258,8 @@ export interface MarkedMeasurement {
   homography: HomographyTransform;
   foot: FootContourResult | null;
   toeEdge: Point | null;
+  /** How far the foot is turned from square to the card's edge; 0 without an outline. */
+  turnRad: number;
   lengthMm: number;
   /** Null until the user marked both sides (no outline). */
   widthMm: number | null;
@@ -278,23 +299,40 @@ export function measureMarks(
       )
     : null;
   const foot = outline?.detected ? outline : null;
-  const toeEdge = toeMoved || !foot ? marks.toe : outlineToePoint(foot.contourPoints, homography, wall);
+  const line = foot
+    ? footLine(
+        foot.contourPoints, homography, wall, camera,
+        visibleHeel(foot.contourPoints, homography, wall, camera)?.minorMm ?? null
+      )
+    : null;
+  const byMark = toeMoved || !line;
+  const toeEdge = byMark ? marks.toe : line.toeImage;
   const heelMm = useHeel && marks.heel ? heelPositionMm(marks.heel, homography, wall, camera) : 0;
   if (heelMm === null) return null;
-  const outlineMm = foot?.heelPoint && foot.toePoint
-    ? distanceOnPlaneMm(homography, foot.heelPoint, foot.toePoint)
-    : null;
-  const cardToToeMm = toeMoved || !foot
-    ? (marks.toe ? markedLengthMm(marks.toe, homography, wall, camera) : null)
-    : outlineMm;
-  if (!cardToToeMm) return null;
-  const lengthMm = footLengthMm(cardToToeMm, heelMm, noWall);
+  const toe = byMark ? marks.toe && toePositionMm(marks.toe, homography, wall, camera) : line.toe;
+  if (!toe) return null;
+  // Without an outline nothing tells how the foot is turned: square to the card.
+  const turnRad = line?.turnRad ?? 0;
+  const lengthMm = footLengthMm(
+    { turnRad, heelMinor: line?.heelMinor ?? toe.minor, toe }, heelMm, noWall
+  );
   const widthMm = foot?.widestPoints
     ? distanceOnPlaneMm(homography, foot.widestPoints[0], foot.widestPoints[1])
     : marks.sides ? markedWidthMm(marks.sides, homography, wall, camera) : null;
   if (widthMm !== null && !plausibleFoot(lengthMm, widthMm)) return null;
   if (lengthMm < 120 || lengthMm > 400) return null;
-  return { homography, foot, toeEdge, lengthMm, widthMm };
+  return { homography, foot, toeEdge, turnRad, lengthMm, widthMm };
+}
+
+/** A second picture point on the toe line, which runs square to the foot and not to the card. */
+export function toeLineMark(
+  toe: Point,
+  cardCorners: Point[],
+  homography: HomographyTransform | null,
+  turnRad: number
+): Point | null {
+  const wall = wallReferenceFromCard(cardCorners, homography);
+  return wall && homography ? besideToe(toe, homography, wall, turnRad) : null;
 }
 
 /** The picture point where a heel `heelMm` from the card's edge shows its end. */

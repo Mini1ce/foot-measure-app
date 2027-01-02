@@ -140,6 +140,7 @@ export function photoCaptureRecord(
     autoWidthMm: result.widthMm || null,
     toe: toe ? full(toe) : null,
     heel: heel ? full(heel) : null,
+    heelAtWall: still.heelAtWall ?? null,
     tiltDown: down ? [down[0], down[1], down[2]] : null,
   };
   return { ...capture, photo };
