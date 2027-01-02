@@ -797,13 +797,15 @@ export function heelImagePoint(
  * `seenMm` is how much of the foot's length the curve covers. With the calf
  * over the heel only a stub shows, or the corner where the outline was cut
  * at the ankle, and the end read from it lies centimetres short.
+ * `turnedDeg` is how far round the heel the curve is followed: 0 is the side
+ * of the foot, 90 its very end.
  */
 export function visibleHeel(
   points: Point[],
   homography: HomographyTransform,
   wall: WallReference,
   camera: CameraCenter | null
-): { endMm: number; minorMm: number; seenMm: number } | null {
+): { endMm: number; minorMm: number; seenMm: number; turnedDeg: number } | null {
   const [wallA, wallB] = wall.planeLine;
   const cardLength = distance(wallA, wallB);
   const outline: { major: number; minor: number }[] = [];
@@ -842,6 +844,7 @@ export function visibleHeel(
   const [from, to, curve] = [...HEEL_ARC_DEG, HEEL_CURVE_DEG].map((degrees) => (degrees * Math.PI) / 180);
   const centres: { major: number; minor: number }[] = [];
   let seenMm = 0;
+  let furthest = 0;
   for (let major = start + 10; major >= -55; major--) {
     const ahead = side(major + 3);
     const behind = side(major - 3);
@@ -852,6 +855,7 @@ export function visibleHeel(
     if (turned >= curve && turned <= to) seenMm++;
     const edge = side(major);
     if (turned < from || turned > to || edge === null) continue;
+    furthest = Math.max(furthest, turned);
     const plane = {
       x: wallA.x + along.x * towardCard * edge + wall.planeNormal.x * major,
       y: wallA.y + along.y * towardCard * edge + wall.planeNormal.y * major,
@@ -867,6 +871,7 @@ export function visibleHeel(
     endMm: median(centres.map(({ major }) => major)) - HEEL_RADIUS_MM,
     minorMm: median(centres.map(({ minor }) => minor)),
     seenMm,
+    turnedDeg: (furthest * 180) / Math.PI,
   };
 }
 

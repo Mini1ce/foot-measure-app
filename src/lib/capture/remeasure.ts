@@ -98,7 +98,7 @@ export function photoResult(
     ),
     warnings: [
       ...(byHand ? ['ระบุจุดเอง ผลเป็นค่าประมาณ'] : []),
-      ...(heelUnsure ? ['ส้นเท้าไม่ได้ชิดผนัง ผลอาจคลาดได้ราว 1 ซม.'] : []),
+      ...(heelUnsure ? ['วัดแบบไม่มีผนัง ผลอาจคลาดได้ราว 1 ซม.'] : []),
     ],
   });
 }
@@ -140,7 +140,6 @@ export function photoCaptureRecord(
     autoWidthMm: result.widthMm || null,
     toe: toe ? full(toe) : null,
     heel: heel ? full(heel) : null,
-    heelAtWall: still.heelAtWall ?? null,
     tiltDown: down ? [down[0], down[1], down[2]] : null,
   };
   return { ...capture, photo };

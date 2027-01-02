@@ -9,6 +9,7 @@ import type { CardDetectionResult, FootContourResult, HomographyTransform, Point
 import {
   CAPTURE_AGREE_RANGE_MM,
   CAPTURE_HEEL_INTO_WALL_MM,
+  CAPTURE_HEEL_GOOD_TURN_DEG,
   CAPTURE_HEEL_MAX_AHEAD_MM,
   CAPTURE_HEEL_MIN_SEEN_MM,
   CAPTURE_HEEL_PAST_WALL_MM,
@@ -70,8 +71,6 @@ export interface StillInput {
   segmentation: FrameSegmentation | null;
   cardSource: CardSource | null;
   tiltPrior?: CameraTiltPrior;
-  /** The user's answer: the heel touches a wall. Undefined: judge by the picture. */
-  heelAtWall?: boolean;
 }
 
 export interface StillResult {
@@ -90,6 +89,8 @@ export interface StillResult {
   heelMm: number | null;
   /** Open floor behind the card: nothing holds the heel at the card's edge. */
   heelUnsure: boolean;
+  /** Without a wall: the leg covers enough of the heel to make its end a guess. */
+  heelPartly: boolean;
 }
 
 /** Same limits the live tracker uses to refuse a hand or a floor patch. */
@@ -99,16 +100,15 @@ function plausibleFoot(lengthMm: number, widthMm: number): boolean {
 }
 
 export function analyzeStill(input: StillInput): StillResult {
-  const { cardDetection: card, footContour: foot, wallContext, footOutsideGuide, heelHidden, noWall: looksOpen } = analyzeFrame({
+  const { cardDetection: card, footContour: foot, wallContext, footOutsideGuide, heelHidden, noWall } = analyzeFrame({
     ...input,
     tiltPrior: input.tiltPrior,
     useOpenCvFallback: !input.segmentation,
     wholeCard: true,
     heelRoomMm: CAPTURE_HEEL_ROOM_MM,
   });
-  const noWall = input.heelAtWall === undefined ? looksOpen : !input.heelAtWall;
   const result: StillResult = {
-    issue: null, card, foot, toeEdge: null, lengthMm: 0, line: null, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: noWall,
+    issue: null, card, foot, toeEdge: null, lengthMm: 0, line: null, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: noWall, heelPartly: false,
   };
   if (!card.measurementReady || !card.homography) return { ...result, issue: 'card' };
   if (!foot?.detected || !foot.heelPoint || !foot.toePoint || !foot.widestPoints) {
@@ -130,13 +130,15 @@ export function analyzeStill(input: StillInput): StillResult {
       result.heelUnsure = true;
       heelSeen = heel.endMm >= -CAPTURE_HEEL_SEARCH_MM;
     }
+    result.heelPartly = result.heelUnsure && heel !== null && heel.turnedDeg < CAPTURE_HEEL_GOOD_TURN_DEG;
   }
   result.lengthMm = distanceOnPlaneMm(card.homography, foot.heelPoint, foot.toePoint) ?? 0;
   result.widthMm = distanceOnPlaneMm(card.homography, foot.widestPoints[0], foot.widestPoints[1]) ?? 0;
   if (footOutsideGuide) return { ...result, issue: 'foot-outside-guide' };
-  // Nothing holds the heel at the card's edge here, so an unseen heel leaves
-  // the length unknown: the outline ends at the ankle, centimetres short.
-  if (heelHidden || (result.heelUnsure && !heelSeen)) return { ...result, issue: 'heel-hidden' };
+  // An unseen heel leaves the length unknown: the outline ends at the ankle,
+  // centimetres short. What looks like a wall does not help, because glare on
+  // a floor looks like one too (5 of 10 scans of one foot, 10-26 mm short).
+  if (heelHidden || !heelSeen) return { ...result, issue: 'heel-hidden' };
   if (!result.line || !plausibleFoot(result.lengthMm, result.widthMm)) return { ...result, issue: 'not-a-foot' };
   const calibration = buildFrameCalibration(
     card,

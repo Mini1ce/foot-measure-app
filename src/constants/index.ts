@@ -207,6 +207,15 @@ export const CAPTURE_HEEL_SEARCH_MM = 30;
 export const CAPTURE_HEEL_MIN_SEEN_MM = 8;
 export const CAPTURE_HEEL_MAX_AHEAD_MM = 12;
 /**
+ * Without a wall, how far round the heel the picture should show it (degrees
+ * from the side of the foot; 90 is its very end). The calf often covers the
+ * rest, and the end is then a guess. 23 real photos, two people: past this
+ * the length was 2.8 mm off on average and 5.4 at worst, short of it 4.1 and
+ * 7.3. So the camera waits this long for a better view, then makes do.
+ */
+export const CAPTURE_HEEL_GOOD_TURN_DEG = 57;
+export const CAPTURE_HEEL_WAIT_MS = 5000;
+/**
  * With a wall behind the card, both the card's edge and the heel seen in the
  * picture tell where the heel is, and each is a few mm off. The heel counts
  * for this share, up to this far from the card's edge.
