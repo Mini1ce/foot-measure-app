@@ -11,6 +11,7 @@ import {
   CAPTURE_CARD_GUIDE_CHANGES,
   CAPTURE_MIN_AGREEING,
   CAPTURE_HEEL_ROOM,
+  CAPTURE_HEEL_WAIT_MS,
   CAPTURE_HINT_AFTER_MS,
   CAPTURE_MANUAL_BUTTON_AFTER_MS,
   CAPTURE_MANUAL_WAIT_MS,
@@ -34,7 +35,6 @@ import { prepareFootSegmenterInput } from '@/lib/mediapipe/footSegmenter';
 import { detectCard, resetCardSearchThrottle } from '@/lib/opencv/cardDetector';
 import {
   analysisFrameSize,
-  analyzeFrame,
   cardSourceRegion,
   clampRoiToFrame,
   computeFrameRois,
@@ -53,6 +53,8 @@ export type AimHint =
   /** Which way to move the phone so the card meets the blue line. */
   | 'move-to-toes'
   | 'move-to-wall'
+  /** The leg covers the end of the heel. */
+  | 'show-heel'
   | 'steady'
   | 'checking'
   | null;
@@ -88,8 +90,6 @@ export interface ReviewStill {
   rois: FrameRois;
   segmentation: FrameSegmentation | null;
   tiltPrior?: CameraTiltPrior;
-  /** The user's answer before the scan; undefined when not asked. */
-  heelAtWall?: boolean;
   result: StillResult;
 }
 
@@ -145,6 +145,23 @@ function readCardSource(
   return { image, originX: region.x, originY: region.y, scale };
 }
 
+/** Stills look further down than the foot guide, so a heel past the card is not cut off. */
+function withHeelRoom(rois: FrameRois, width: number, height: number): FrameRois {
+  const { footRoi } = rois;
+  return {
+    ...rois,
+    footRoi: clampRoiToFrame({ ...footRoi, height: footRoi.height * (1 + CAPTURE_HEEL_ROOM) }, width, height),
+  };
+}
+
+function segmentFrame(
+  segment: SegmentFoot | null, frame: HTMLCanvasElement, modelInput: HTMLCanvasElement, rois: FrameRois
+): FrameSegmentation | null {
+  const prepared = segment ? prepareFootSegmenterInput(frame, modelInput, rois.footRoi, frame.width, frame.height) : null;
+  const mask = prepared && segment ? segment(prepared.canvas, performance.now()) : null;
+  return prepared && mask ? { mask, roi: prepared.roi, placement: prepared.placement } : null;
+}
+
 function growGuide(guide: FrameRois['cardGuide'], change: number): FrameRois['cardGuide'] {
   if (!guide) return guide;
   return {
@@ -172,8 +189,6 @@ interface PhotoCaptureOptions {
   opencvReady: boolean;
   segmentFoot: SegmentFoot | null;
   mirrored: boolean;
-  /** The user's answer: the heel touches a wall. */
-  heelAtWall?: boolean;
   onShot: () => void;
   onOutcome: (outcome: BurstOutcome, trigger: 'auto' | 'manual') => void;
 }
@@ -184,7 +199,7 @@ interface PhotoCaptureOptions {
  * analyse the stills one by one with the camera already out of the way.
  */
 export function usePhotoCapture({
-  videoRef, viewRef, active, opencvReady, segmentFoot, mirrored, heelAtWall, onShot, onOutcome,
+  videoRef, viewRef, active, opencvReady, segmentFoot, mirrored, onShot, onOutcome,
 }: PhotoCaptureOptions) {
   const [phase, setPhase] = useState<PhotoPhase>('aiming');
   const [aim, setAim] = useState<AimState>(INITIAL_AIM);
@@ -198,9 +213,9 @@ export function usePhotoCapture({
   useEffect(() => () => {
     runRef.current++;
   }, []);
-  const callbacks = useRef({ onShot, onOutcome, segmentFoot, heelAtWall });
+  const callbacks = useRef({ onShot, onOutcome, segmentFoot });
   useEffect(() => {
-    callbacks.current = { onShot, onOutcome, segmentFoot, heelAtWall };
+    callbacks.current = { onShot, onOutcome, segmentFoot };
   });
 
   const restart = useCallback(() => {
@@ -235,7 +250,9 @@ export function usePhotoCapture({
     /** Card turns in a row that did not end in a confirmed card. */
     let cardMisses = 0;
     let foot: { aim: FootAim; at: number } | null = null;
-    let card: { ok: boolean; guidance: GuidanceCode | null; lineOffset: number | null; at: number; confirmed: boolean } | null = null;
+    let card: { ok: boolean; guidance: GuidanceCode | null; lineOffset: number | null; at: number; confirmed: boolean; heel: 'hidden' | 'partly' | 'seen' } | null = null;
+    /** Since when the heel is in view, but not well. */
+    let partlySince: number | null = null;
     let lowLight = false;
     let footTook = 0;
     let cardTook = 0;
@@ -287,24 +304,29 @@ export function usePhotoCapture({
           if (footReady && level && (askAnyway || (seen.ok && onWallLine(seen.lineOffset)))) {
             // The quick search accepts about half of the outlines the
             // measurement then refuses, so the last word before shooting is
-            // the measurement's own card search. It also finds cards the
-            // quick search keeps missing (white back on a light floor), so it
-            // is asked on every second miss too.
+            // the measurement itself. It also finds cards the quick search
+            // keeps missing (white back on a light floor), so it is asked on
+            // every second miss too. And it tells whether the heel is in view:
+            // stills without it are refused, so they are not worth shooting.
             cardSource = readCardSource(video, video.videoWidth, video.videoHeight, scale, cardRois);
-            const { cardDetection } = analyzeFrame({
-              src, frameWidth: width, frameHeight: height, rois: cardRois, segmentation: null, cardSource,
-              tiltPrior: currentTiltPrior(width, height), wholeCard: true,
+            const stillRois = withHeelRoom(cardRois, width, height);
+            const still = analyzeStill({
+              src, frameWidth: width, frameHeight: height, rois: stillRois, cardSource,
+              segmentation: segmentFrame(segment, work, segmenterInput, stillRois),
+              tiltPrior: currentTiltPrior(width, height),
             });
-            const confirmed = cardDetection.measurementReady;
+            const confirmed = still.card.measurementReady;
             if (confirmed) cardMisses = 0;
             card = {
-              ...(confirmed || seen.ok ? cardAim(cardDetection, rois.footGuide) : seen),
+              ...(confirmed || seen.ok ? cardAim(still.card, rois.footGuide) : seen),
               at: performance.now(),
               confirmed,
+              heel: still.issue === 'heel-hidden' ? 'hidden' : still.heelPartly ? 'partly' : 'seen',
             };
+            if (still.issue === null && still.heelPartly) partlySince ??= performance.now();
           } else if (seen.ok || !card?.ok || performance.now() - card.at > validFor() / 2) {
             // (One missed frame does not undo a card seen a moment ago.)
-            card = { ...seen, at: performance.now(), confirmed: false };
+            card = { ...seen, at: performance.now(), confirmed: false, heel: 'seen' };
           }
         } finally {
           src?.delete();
@@ -371,12 +393,7 @@ export function usePhotoCapture({
     const analyse = (
       still: Still, width: number, height: number, scale: number, rois: FrameRois, guideChange: number
     ): ReviewStill => {
-      const { footRoi } = rois;
-      const { heelAtWall } = callbacks.current;
-      const stillRois: FrameRois = {
-        ...rois,
-        footRoi: clampRoiToFrame({ ...footRoi, height: footRoi.height * (1 + CAPTURE_HEEL_ROOM) }, width, height),
-      };
+      const stillRois = withHeelRoom(rois, width, height);
       const searchRois = { ...stillRois, cardGuide: growGuide(rois.cardGuide, guideChange) };
       const frame = document.createElement('canvas');
       const modelInput = document.createElement('canvas');
@@ -391,17 +408,11 @@ export function usePhotoCapture({
         if (!context) throw new Error('no 2d canvas');
         context.drawImage(still.canvas, 0, 0, width, height);
         src = cv.imread(frame);
-        const segment = callbacks.current.segmentFoot;
-        const prepared = segment
-          ? prepareFootSegmenterInput(frame, modelInput, stillRois.footRoi, width, height)
-          : null;
-        const mask = prepared && segment ? segment(prepared.canvas, performance.now()) : null;
-        if (prepared && mask) segmentation = { mask, roi: prepared.roi, placement: prepared.placement };
+        segmentation = segmentFrame(callbacks.current.segmentFoot, frame, modelInput, stillRois);
         cardSource = readCardSource(still.canvas, still.canvas.width, still.canvas.height, scale, searchRois);
         resetCardSearchThrottle(); // each still gets the full search
         result = analyzeStill({
           src, frameWidth: width, frameHeight: height, rois: searchRois, segmentation, cardSource, tiltPrior: still.tiltPrior,
-          heelAtWall,
         });
       } catch (error) {
         console.warn('[Photo] still skipped:', error);
@@ -412,6 +423,7 @@ export function usePhotoCapture({
             measurementReady: false, quality: 'low', issue: 'not-found', edgeConsistency: 0, perspectiveScore: 0, areaRatio: 0,
           },
           foot: null, toeEdge: null, lengthMm: 0, line: null, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: false,
+          heelPartly: false,
         };
       } finally {
         src?.delete();
@@ -421,7 +433,7 @@ export function usePhotoCapture({
       }
       return {
         canvas: still.canvas, frameWidth: width, frameHeight: height, rois: stillRois, segmentation, tiltPrior: still.tiltPrior,
-        heelAtWall, result,
+        result,
       };
     };
 
@@ -472,6 +484,9 @@ export function usePhotoCapture({
       const cardOk = !!cardFresh?.ok;
       const lineOffset = cardFresh?.lineOffset ?? null;
       const lineOk = cardOk && onWallLine(lineOffset);
+      // A better view of the heel is worth a short wait, not a long one.
+      const waitForHeel = cardFresh?.heel === 'hidden' ||
+        (cardFresh?.heel === 'partly' && (partlySince === null || performance.now() - partlySince < CAPTURE_HEEL_WAIT_MS));
       const steadyFor = stillSince === null ? 0 : performance.now() - stillSince;
       const steady = steadyFor >= CAPTURE_STEADY_MS;
 
@@ -486,11 +501,12 @@ export function usePhotoCapture({
       else if (footFresh.aim === 'cut-off') hint = 'foot-outside-guide';
       else if (footFresh.aim === 'heel-off-line') hint = 'heel-hidden';
       else if (!footOk) hint = 'foot-not-found';
+      else if (waitForHeel) hint = 'show-heel';
       else if (!steady) hint = 'steady';
 
       const elapsed = now - startedAt;
       const next: AimState = {
-        foot: footOk, card: cardOk, line: lineOk, level, still: steady, hint,
+        foot: footOk && !waitForHeel, card: cardOk, line: lineOk, level, still: steady, hint,
         showHint: elapsed >= CAPTURE_HINT_AFTER_MS,
         showButton: !hasModel || elapsed >= CAPTURE_MANUAL_BUTTON_AFTER_MS,
       };
@@ -500,7 +516,7 @@ export function usePhotoCapture({
       const requestedAt = manualRequestRef.current;
       const manualReady = requestedAt !== null && level &&
         (steady || performance.now() - requestedAt >= CAPTURE_MANUAL_WAIT_MS);
-      const inPlace = level && !lowLight && footOk && cardOk && !!cardFresh?.confirmed && lineOk;
+      const inPlace = level && !lowLight && footOk && cardOk && !!cardFresh?.confirmed && !waitForHeel && lineOk;
       if (!inPlace) inPlaceSince = null;
       else inPlaceSince ??= performance.now();
       const autoReady = inPlaceSince !== null &&

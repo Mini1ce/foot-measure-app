@@ -22,7 +22,7 @@ const FAILURE_TEXT: Record<StillIssue, string> = {
   card: 'หาขอบบัตรไม่เจอ ใช้บัตรด้านที่มีสี วางให้ราบ แล้วอย่าให้มีอะไรบัง',
   'foot-not-found': 'หาเท้าไม่เจอ ถอดถุงเท้า พับขากางเกง และอย่าให้เงาบังเท้า',
   'foot-outside-guide': 'เท้าชิดขอบกรอบเกินไป ให้เท้าอยู่กลางกรอบ',
-  'heel-hidden': 'ขาบังส้นเท้า เลยวัดความยาวไม่ได้ เลื่อนเข่าออกให้เห็นปลายส้น หรือวางส้นเท้ากับบัตรให้ชิดผนัง',
+  'heel-hidden': 'ขาบังส้นเท้า เลยวัดความยาวไม่ได้ เลื่อนเข่าออกให้เห็นปลายส้นในภาพ แล้วถ่ายใหม่',
   'not-a-foot': 'ขนาดที่ได้ไม่เหมือนเท้า จัดเท้าและบัตรใหม่ให้อยู่ในกรอบ',
   error: 'วิเคราะห์ภาพไม่สำเร็จ',
 };
@@ -31,7 +31,6 @@ const FAILURE_TEXT: Record<StillIssue, string> = {
 export default function MeasurePage() {
   const [step, setStep] = useState<AppStep>(1);
   const [footSide, setFootSide] = useState<FootSide>('left');
-  const [heelAtWall, setHeelAtWall] = useState<boolean | null>(null);
   const [shot, setShot] = useState<{ outcome: BurstOutcome; trigger: 'auto' | 'manual' } | null>(null);
   const [final, setFinal] = useState<{ measurement: MeasurementResult; capture: ValidationCapture | null } | null>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -74,7 +73,6 @@ export default function MeasurePage() {
     opencvReady,
     segmentFoot: footSegmenterReady ? segmentFoot : null,
     mirrored: footSide === 'right',
-    heelAtWall: heelAtWall ?? undefined,
     onShot: handleShot,
     onOutcome: handleOutcome,
   });
@@ -125,7 +123,7 @@ export default function MeasurePage() {
               onFootSideChange={setFootSide}
               opencvReady={opencvReady}
               footSegmenterReady={footSegmenterReady}
-              wall={{ heelAtWall, onChange: setHeelAtWall }}
+              wallOptional
             />
           )}
 

@@ -35,6 +35,7 @@ function hintText(hint: AimHint, torchAvailable: boolean): string {
     case 'card-not-found': return 'ไม่เห็นบัตร วางบัตรในกรอบสีเขียว หงายด้านที่มีสี';
     case 'foot-outside-guide': return 'ปลายเท้าหลุดกรอบ เลื่อนมือถือให้เห็นเท้าทั้งข้าง';
     case 'heel-hidden': return 'ไม่เห็นส้นเท้า ยืดขาออกเล็กน้อย ให้ส้นอยู่ที่เส้นฟ้า';
+    case 'show-heel': return 'ขาบังส้นอยู่ เลื่อนเข่าออกให้เห็นปลายส้น แล้วจะถ่ายให้เอง';
     case 'foot-not-found': return 'ยังจับเท้าไม่ได้ ถอดถุงเท้า พับขากางเกง และอย่าให้เงาบังเท้า';
     default: return 'ยังจับขอบบัตรไม่ได้ วางบัตรให้ราบกับพื้น หงายด้านที่มีสี';
   }
