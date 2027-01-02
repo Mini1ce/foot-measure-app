@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import type { MeasurementResult, Point } from '@/types';
 import type { BurstOutcome } from '@/hooks/usePhotoCapture';
 import type { ValidationCapture } from '@/lib/validation/store';
-import { heelLineMm, heelMark, type MarkedMeasurement, type Marks } from '@/lib/capture/stills';
+import { heelLineMm, heelMark, toeLineMark, type MarkedMeasurement, type Marks } from '@/lib/capture/stills';
 import { photoCaptureRecord, photoResult, remeasureStill, type MovedMark } from '@/lib/capture/remeasure';
 
 type Reviewable = Exclude<BurstOutcome, { kind: 'failed' }>;
@@ -202,9 +202,9 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
   const toe = moved.includes('toe') ? marks.toe : (byHand ? marked?.toeEdge : null) ?? marks.toe;
   const wall = marks.cardCorners.length === 4 ? wallEdge(marks.cardCorners) : null;
   const wallAngle = wall ? { x: wall[1].x - wall[0].x, y: wall[1].y - wall[0].y } : null;
-  const lineThrough = (point: Point) => {
-    if (!wallAngle || Math.abs(wallAngle.x) < 1e-6) return null;
-    const slope = wallAngle.y / wallAngle.x;
+  const lineThrough = (point: Point, angle = wallAngle) => {
+    if (!angle || Math.abs(angle.x) < 1e-6) return null;
+    const slope = angle.y / angle.x;
     return { x1: 0, y1: point.y - slope * point.x + 0.5, x2: frameWidth, y2: point.y + slope * (frameWidth - point.x) + 0.5 };
   };
   const heelLine = marks.heel && lineThrough(marks.heel);
@@ -214,7 +214,10 @@ export function PhotoReview({ outcome, trigger, onConfirm, onRetake }: PhotoRevi
     const end = heelLine.y1 - 0.5 + ((heelLine.y2 - heelLine.y1) * point.x) / frameWidth;
     return point.y > end ? { x: point.x, y: end } : point;
   });
-  const toeLine = toe && lineThrough(toe);
+  const beside = toe && (byHand && marked
+    ? toeLineMark(toe, marks.cardCorners, marked.homography, marked.turnRad)
+    : toeLineMark(toe, result.card.corners ?? [], result.card.homography, result.line?.turnRad ?? 0));
+  const toeLine = toe && lineThrough(toe, beside ? { x: beside.x - toe.x, y: beside.y - toe.y } : wallAngle);
   const unit = box.width / 360;
   const active = dragging !== null ? handles[dragging] : null;
   const loupeLeft = active ? active.x > box.x + box.width / 2 : false;

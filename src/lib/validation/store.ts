@@ -50,6 +50,8 @@ export interface PhotoCaptureInfo {
   toe: Point | null;
   /** The heel edge it runs from, as seen in the picture (frame pixels). */
   heel?: Point | null;
+  /** The user's answer before the scan; null when not asked. */
+  heelAtWall?: boolean | null;
   tiltDown: [number, number, number] | null;
 }
 

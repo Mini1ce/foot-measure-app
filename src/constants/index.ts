@@ -213,17 +213,25 @@ export const CAPTURE_HEEL_MAX_AHEAD_MM = 12;
  */
 export const CAPTURE_HEEL_WALL_SHARE = 0.5;
 export const CAPTURE_HEEL_WALL_MAX_MM = 12;
+/**
+ * A heel seen this far past the card's edge means open floor, whatever the
+ * colours behind the card suggest: a wall would have stopped it. Parquet with
+ * a window's glare read as a wall in 10 scans, 2026-12-31: the heel showed
+ * 18-30 mm past in 5 of them. In 50 photos with a wall: at most 14 mm (a soft
+ * seat).
+ */
+export const CAPTURE_HEEL_PAST_WALL_MM = 15;
 /** A heel seen this far past the card is not held by the wall (soft skirting, a gap). */
 export const CAPTURE_HEEL_INTO_WALL_MM = 6;
 /**
- * Photo mode's correction for card-to-toe lengths. With the outline on the
- * card itself, not on the shadow around it, 54 real stills of one person's
- * feet read 1.5% long and widths read true (2026-12-29). The cause is not
- * settled (lens, toe height); check it on other feet and phones. Fitted with
- * CAPTURE_HEEL_WALL_SHARE; on photo sets left out of the fit the mean error
- * went from 3.5 to 3.1 mm.
+ * With the heel at a wall, lengths along the foot's own line still read this
+ * much long. On open floor they need no correction: one person read +1.6 mm
+ * and another, on another phone, -2.1 mm (2027-01-02). The 51 photos with a
+ * wall are all of the first person, who reads +4.1 mm there, so part of that
+ * is theirs; fitting all of it would make other feet read short. Check it on
+ * other feet at a hard wall.
  */
-export const CAPTURE_LENGTH_SCALE = 0.985;
+export const CAPTURE_WALL_EXTRA_MM = 3;
 /** 1-sigma length error added when the heel is not held by a wall at the card's edge. */
 export const CAPTURE_FREE_HEEL_SIGMA_MM = 4;
 export const CAPTURE_BURST_INTERVAL_MS = 90;

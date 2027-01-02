@@ -88,6 +88,8 @@ export interface ReviewStill {
   rois: FrameRois;
   segmentation: FrameSegmentation | null;
   tiltPrior?: CameraTiltPrior;
+  /** The user's answer before the scan; undefined when not asked. */
+  heelAtWall?: boolean;
   result: StillResult;
 }
 
@@ -170,6 +172,8 @@ interface PhotoCaptureOptions {
   opencvReady: boolean;
   segmentFoot: SegmentFoot | null;
   mirrored: boolean;
+  /** The user's answer: the heel touches a wall. */
+  heelAtWall?: boolean;
   onShot: () => void;
   onOutcome: (outcome: BurstOutcome, trigger: 'auto' | 'manual') => void;
 }
@@ -180,7 +184,7 @@ interface PhotoCaptureOptions {
  * analyse the stills one by one with the camera already out of the way.
  */
 export function usePhotoCapture({
-  videoRef, viewRef, active, opencvReady, segmentFoot, mirrored, onShot, onOutcome,
+  videoRef, viewRef, active, opencvReady, segmentFoot, mirrored, heelAtWall, onShot, onOutcome,
 }: PhotoCaptureOptions) {
   const [phase, setPhase] = useState<PhotoPhase>('aiming');
   const [aim, setAim] = useState<AimState>(INITIAL_AIM);
@@ -194,9 +198,9 @@ export function usePhotoCapture({
   useEffect(() => () => {
     runRef.current++;
   }, []);
-  const callbacks = useRef({ onShot, onOutcome, segmentFoot });
+  const callbacks = useRef({ onShot, onOutcome, segmentFoot, heelAtWall });
   useEffect(() => {
-    callbacks.current = { onShot, onOutcome, segmentFoot };
+    callbacks.current = { onShot, onOutcome, segmentFoot, heelAtWall };
   });
 
   const restart = useCallback(() => {
@@ -368,6 +372,7 @@ export function usePhotoCapture({
       still: Still, width: number, height: number, scale: number, rois: FrameRois, guideChange: number
     ): ReviewStill => {
       const { footRoi } = rois;
+      const { heelAtWall } = callbacks.current;
       const stillRois: FrameRois = {
         ...rois,
         footRoi: clampRoiToFrame({ ...footRoi, height: footRoi.height * (1 + CAPTURE_HEEL_ROOM) }, width, height),
@@ -396,6 +401,7 @@ export function usePhotoCapture({
         resetCardSearchThrottle(); // each still gets the full search
         result = analyzeStill({
           src, frameWidth: width, frameHeight: height, rois: searchRois, segmentation, cardSource, tiltPrior: still.tiltPrior,
+          heelAtWall,
         });
       } catch (error) {
         console.warn('[Photo] still skipped:', error);
@@ -405,7 +411,7 @@ export function usePhotoCapture({
             detected: false, confidence: 0, widthPx: 0, heightPx: 0, corners: null, ppm: 0, homography: null,
             measurementReady: false, quality: 'low', issue: 'not-found', edgeConsistency: 0, perspectiveScore: 0, areaRatio: 0,
           },
-          foot: null, toeEdge: null, lengthMm: 0, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: false,
+          foot: null, toeEdge: null, lengthMm: 0, line: null, widthMm: 0, confidence: 0, heelMm: null, heelUnsure: false,
         };
       } finally {
         src?.delete();
@@ -414,7 +420,8 @@ export function usePhotoCapture({
         releaseCanvas(modelInput);
       }
       return {
-        canvas: still.canvas, frameWidth: width, frameHeight: height, rois: stillRois, segmentation, tiltPrior: still.tiltPrior, result,
+        canvas: still.canvas, frameWidth: width, frameHeight: height, rois: stillRois, segmentation, tiltPrior: still.tiltPrior,
+        heelAtWall, result,
       };
     };
 

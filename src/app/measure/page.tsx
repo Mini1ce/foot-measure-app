@@ -31,6 +31,7 @@ const FAILURE_TEXT: Record<StillIssue, string> = {
 export default function MeasurePage() {
   const [step, setStep] = useState<AppStep>(1);
   const [footSide, setFootSide] = useState<FootSide>('left');
+  const [heelAtWall, setHeelAtWall] = useState<boolean | null>(null);
   const [shot, setShot] = useState<{ outcome: BurstOutcome; trigger: 'auto' | 'manual' } | null>(null);
   const [final, setFinal] = useState<{ measurement: MeasurementResult; capture: ValidationCapture | null } | null>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -73,6 +74,7 @@ export default function MeasurePage() {
     opencvReady,
     segmentFoot: footSegmenterReady ? segmentFoot : null,
     mirrored: footSide === 'right',
+    heelAtWall: heelAtWall ?? undefined,
     onShot: handleShot,
     onOutcome: handleOutcome,
   });
@@ -123,7 +125,7 @@ export default function MeasurePage() {
               onFootSideChange={setFootSide}
               opencvReady={opencvReady}
               footSegmenterReady={footSegmenterReady}
-              wallOptional
+              wall={{ heelAtWall, onChange: setHeelAtWall }}
             />
           )}
 
